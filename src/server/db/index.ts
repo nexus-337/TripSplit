@@ -1,0 +1,37 @@
+import { drizzle, type NeonDatabase } from "drizzle-orm/neon-serverless";
+import * as schema from "./schema";
+import { AppError } from "@/server/services/errors";
+
+export type TripSplitDb = NeonDatabase<typeof schema>;
+
+declare global {
+  var __tripsplitDb: TripSplitDb | undefined;
+}
+
+export function getDb(): TripSplitDb {
+  if (globalThis.__tripsplitDb) {
+    return globalThis.__tripsplitDb;
+  }
+
+  const connectionString = process.env.DATABASE_URL?.trim();
+  if (!connectionString) {
+    throw new AppError(
+      503,
+      "DATABASE_NOT_CONFIGURED",
+      "DATABASE_URL is not configured yet. Please add your Neon connection string to .env.local.",
+    );
+  }
+
+  const db = drizzle({
+    connection: connectionString,
+    schema,
+  });
+
+  if (process.env.NODE_ENV !== "production") {
+    globalThis.__tripsplitDb = db;
+  }
+
+  return db;
+}
+
+export { schema };
