@@ -57,34 +57,65 @@ export function microsToRate(fxRateMicros: number): number {
 }
 
 /**
- * Parses a decimal string or number (e.g. "123.45") into exact integer minor units
- * without binary floating-point drift (e.g. 19.99 * 100 === 1999).
+ * Parses a decimal string or number (e.g. "123.45", ".50", "5.", 1e-2) into
+ * exact integer minor units without binary floating-point drift (e.g. 19.99 * 100 === 1999).
  */
 export function majorToMinor(
   input: string | number,
   currencyCode: SupportedCurrency,
 ): number {
   const decimals = getCurrencyDecimals(currencyCode);
+  if (typeof input === "number" && !Number.isFinite(input)) {
+    throw new Error(`Invalid monetary amount: "${String(input)}"`);
+  }
   const raw = typeof input === "number" ? String(input) : input.trim();
-  if (!raw || !/^-?\d+(\.\d+)?$/.test(raw)) {
+  const match = raw.match(
+    /^(-?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/,
+  );
+  if (!raw || !match) {
     throw new Error(`Invalid monetary amount: "${raw}"`);
   }
 
-  const negative = raw.startsWith("-");
-  const unsigned = negative ? raw.slice(1) : raw;
-  const [wholePart, fracPart = ""] = unsigned.split(".");
-
-  if (decimals === 0) {
-    const rounded = Number(wholePart) + (fracPart.length > 0 && Number(fracPart[0]) >= 5 ? 1 : 0);
-    return negative ? -rounded : rounded;
+  const negative = match[1] === "-";
+  const wholeDigits = match[2] ?? "0";
+  const fracDigits = match[3] ?? match[4] ?? "";
+  const exponent = match[5] ? Number.parseInt(match[5], 10) : 0;
+  if (!Number.isSafeInteger(exponent) || Math.abs(exponent) > 30) {
+    throw new Error(`Invalid monetary amount exponent: "${raw}"`);
   }
 
-  const padded = (fracPart + "0".repeat(decimals + 1)).slice(0, decimals + 1);
-  const kept = padded.slice(0, decimals);
-  const roundDigit = Number(padded[decimals]);
-  let minor = Number(wholePart) * 10 ** decimals + Number(kept);
-  if (roundDigit >= 5) {
+  // Represent value as digits * 10^decimalOffset where decimal point sits after `digits.length + decimalOffset`
+  // Shift decimal point right by `exponent`
+  const combinedDigits = `${wholeDigits}${fracDigits}`;
+  const pointPos = wholeDigits.length + exponent;
+
+  // Target minor units = value * 10^decimals => shift pointPos right by `decimals`
+  const minorPointPos = pointPos + decimals;
+
+  let keptDigits: string;
+  let roundDigitChar: string;
+  if (minorPointPos <= 0) {
+    keptDigits = "0";
+    roundDigitChar =
+      minorPointPos === 0 ? (combinedDigits[0] ?? "0") : "0";
+  } else if (minorPointPos >= combinedDigits.length) {
+    keptDigits =
+      combinedDigits + "0".repeat(minorPointPos - combinedDigits.length);
+    roundDigitChar = "0";
+  } else {
+    keptDigits = combinedDigits.slice(0, minorPointPos);
+    roundDigitChar = combinedDigits[minorPointPos] ?? "0";
+  }
+
+  let minor = Number(keptDigits);
+  if (Number(roundDigitChar) >= 5) {
     minor += 1;
+  }
+  if (!Number.isSafeInteger(minor)) {
+    throw new Error(`Monetary amount exceeds safe integer range: "${raw}"`);
+  }
+  if (minor === 0) {
+    return 0;
   }
   return negative ? -minor : minor;
 }

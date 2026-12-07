@@ -391,8 +391,9 @@ export function simplifyDebts(
   }
 
   // Step 2: Exact bitmask DP to maximize number of disjoint zero-sum subsets
+  // Use Float64Array (exact integers up to 2^53 - 1) to avoid 32-bit signed wrap-around
   const fullMask = (1 << n) - 1;
-  const subsetSum = new Int32Array(1 << n);
+  const subsetSum = new Float64Array(1 << n);
   for (let mask = 1; mask <= fullMask; mask++) {
     const lsb = mask & -mask;
     const bit = Math.clz32(lsb) ^ 31;
@@ -677,6 +678,44 @@ export function computeDirectPairwiseBalances(params: {
     totalToGiveMinor,
     totalToReceiveMinor,
     overallNetMinor: totalToReceiveMinor - totalToGiveMinor,
+    toGiveTransfers,
+    toReceiveTransfers,
+  };
+}
+
+/**
+ * Computes a member's settlement summary directly from the group's simplified
+ * settlement plan (`simplifyDebts` output), avoiding phantom pairwise offsets
+ * after transitive settlements are recorded.
+ */
+export function computeSimplifiedPersonalSummary(params: {
+  forMemberId: string;
+  balances: MemberBalanceDTO[];
+  suggestedSettlements: SuggestedTransferDTO[];
+}): PersonalSettlementSummaryDTO {
+  const { forMemberId, balances, suggestedSettlements } = params;
+  const toGiveTransfers = suggestedSettlements.filter(
+    (tx) => tx.fromMemberId === forMemberId,
+  );
+  const toReceiveTransfers = suggestedSettlements.filter(
+    (tx) => tx.toMemberId === forMemberId,
+  );
+  const totalToGiveMinor = toGiveTransfers.reduce(
+    (sum, tx) => sum + tx.amountMinor,
+    0,
+  );
+  const totalToReceiveMinor = toReceiveTransfers.reduce(
+    (sum, tx) => sum + tx.amountMinor,
+    0,
+  );
+  const myBalance = balances.find((b) => b.memberId === forMemberId);
+  const overallNetMinor =
+    myBalance?.netBalanceMinor ?? totalToReceiveMinor - totalToGiveMinor;
+
+  return {
+    totalToGiveMinor,
+    totalToReceiveMinor,
+    overallNetMinor,
     toGiveTransfers,
     toReceiveTransfers,
   };

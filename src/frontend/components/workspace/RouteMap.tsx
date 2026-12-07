@@ -106,10 +106,9 @@ export default function RouteMap({
         leg.variants.length > 0
           ? ` · +${leg.variants.length} parallel option(s)`
           : "";
-      polyline.bindTooltip(
-        `${isReturn ? "[Return] " : ""}${from.name} → ${to.name} (${modeMeta.label})${variantLabel}`,
-        { sticky: true },
-      );
+      const tooltipEl = document.createElement("span");
+      tooltipEl.textContent = `${isReturn ? "[Return] " : ""}${from.name} → ${to.name} (${modeMeta.label})${variantLabel}`;
+      polyline.bindTooltip(tooltipEl, { sticky: true });
       polyline.addTo(overlay);
     }
 
@@ -137,21 +136,43 @@ export default function RouteMap({
       });
 
       const marker = L.marker(point, { icon });
-      const spendStr =
-        stop.stopSpendMinor > 0
-          ? `<br/><span style="color:#10b981;font-weight:600;">Spend: ${formatCurrency(stop.stopSpendMinor, baseCurrency)}</span>`
-          : "";
-      const notesStr = stop.notes
-        ? `<br/><span style="font-size:11px;opacity:0.8;">${stop.notes}</span>`
-        : "";
-      marker.bindPopup(
-        `<div style="min-width:140px;font-family:sans-serif;">
-          <strong>${stop.orderIndex + 1}. ${stop.name}</strong>
-          <div style="font-size:11px;opacity:0.75;">${stop.stopRole} (${stop.legPhase})</div>
-          ${spendStr}
-          ${notesStr}
-        </div>`,
-      );
+      const popupRoot = document.createElement("div");
+      popupRoot.style.minWidth = "140px";
+      popupRoot.style.fontFamily = "sans-serif";
+
+      const titleEl = document.createElement("strong");
+      titleEl.textContent = `${stop.orderIndex + 1}. ${stop.name}`;
+      popupRoot.appendChild(titleEl);
+
+      const metaEl = document.createElement("div");
+      metaEl.style.fontSize = "11px";
+      metaEl.style.opacity = "0.75";
+      metaEl.textContent = `${stop.stopRole} (${stop.legPhase})`;
+      popupRoot.appendChild(metaEl);
+
+      if (stop.stopSpendMinor > 0) {
+        const spendWrap = document.createElement("div");
+        spendWrap.style.marginTop = "4px";
+        const spendEl = document.createElement("span");
+        spendEl.style.color = "#10b981";
+        spendEl.style.fontWeight = "600";
+        spendEl.textContent = `Spend: ${formatCurrency(stop.stopSpendMinor, baseCurrency)}`;
+        spendWrap.appendChild(spendEl);
+        popupRoot.appendChild(spendWrap);
+      }
+
+      if (stop.notes) {
+        const notesWrap = document.createElement("div");
+        notesWrap.style.marginTop = "4px";
+        const notesEl = document.createElement("span");
+        notesEl.style.fontSize = "11px";
+        notesEl.style.opacity = "0.8";
+        notesEl.textContent = stop.notes;
+        notesWrap.appendChild(notesEl);
+        popupRoot.appendChild(notesWrap);
+      }
+
+      marker.bindPopup(popupRoot);
       marker.addTo(overlay);
     });
 

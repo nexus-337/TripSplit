@@ -49,14 +49,21 @@ export function ExpensesTab({
   const [searchQuery, setSearchQuery] = useState("");
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
-  const memberNameMap = new Map(members.map((m) => [m.id, m.displayName]));
-  const stopNameMap = new Map(
-    stops.map((s) => [
-      s.id,
-      trip.tripType === "ROUND_TRIP"
-        ? `${s.name} · ${s.legPhase === "RETURN" ? "Return" : "Outbound"}`
-        : s.name,
-    ]),
+  const memberNameMap = useMemo(
+    () => new Map(members.map((m) => [m.id, m.displayName])),
+    [members],
+  );
+  const stopNameMap = useMemo(
+    () =>
+      new Map(
+        stops.map((s) => [
+          s.id,
+          trip.tripType === "ROUND_TRIP"
+            ? `${s.name} · ${s.legPhase === "RETURN" ? "Return" : "Outbound"}`
+            : s.name,
+        ]),
+      ),
+    [stops, trip.tripType],
   );
 
   const filtered = useMemo(() => {

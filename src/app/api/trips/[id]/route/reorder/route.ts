@@ -4,6 +4,7 @@ import {
   handleApiError,
   parseJsonBody,
   readAuthContext,
+  requireUuidParam,
 } from "@/server/http/routeHandler";
 import { reorderRoute } from "@/server/services/routeService";
 
@@ -15,6 +16,7 @@ export async function PUT(
 ) {
   try {
     const { id } = await context.params;
+    requireUuidParam(id, "trip ID");
     const auth = await readAuthContext(request, id);
     const input = await parseJsonBody(request, reorderRouteSchema);
     const workspace = await reorderRoute(id, input, auth);

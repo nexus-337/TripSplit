@@ -1,8 +1,10 @@
 import crypto from "node:crypto";
 import { cookies } from "next/headers";
+import { isValidUuid } from "@/contracts/schemas";
 
 export const SESSION_COOKIE_NAME = "tripsplit_sid";
 export const DEMO_ACTOR_COOKIE_NAME = "tripsplit_demo_actor";
+export const MAX_DEMO_ACTOR_COOKIE_ENTRIES = 12;
 
 function getSecret(): string {
   const secret = process.env.SESSION_SECRET;
@@ -71,12 +73,35 @@ export async function getDemoActorCookieMap(): Promise<Record<string, string>> {
   try {
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return parsed as Record<string, string>;
+      const sanitized: Record<string, string> = {};
+      for (const [tripId, memberId] of Object.entries(parsed as Record<string, unknown>)) {
+        if (isValidUuid(tripId) && isValidUuid(memberId)) {
+          sanitized[tripId] = memberId;
+        }
+      }
+      return sanitized;
     }
   } catch {
     return {};
   }
   return {};
+}
+
+/**
+ * Updates the demo-actor cookie map as a bounded LRU map so it never hits the ~4 KB browser cookie limit.
+ */
+export function upsertBoundedDemoActorMap(
+  existing: Record<string, string>,
+  tripId: string,
+  memberId: string,
+  maxEntries = MAX_DEMO_ACTOR_COOKIE_ENTRIES,
+): Record<string, string> {
+  const entries = Object.entries(existing).filter(
+    ([k, v]) => k !== tripId && isValidUuid(k) && isValidUuid(v),
+  );
+  entries.push([tripId, memberId]);
+  const bounded = entries.slice(-maxEntries);
+  return Object.fromEntries(bounded);
 }
 
 export function buildCookieOptions(maxAgeSeconds = 60 * 60 * 24 * 60) {

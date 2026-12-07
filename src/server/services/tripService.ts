@@ -1,9 +1,10 @@
-import { and, desc, eq, ne } from "drizzle-orm";
-import type {
-  CreateTripInput,
-  JoinTripInput,
-  UpdateMemberInput,
-  UpdateTripInput,
+import { and, count, desc, eq, inArray, ne } from "drizzle-orm";
+import {
+  isValidUuid,
+  type CreateTripInput,
+  type JoinTripInput,
+  type UpdateMemberInput,
+  type UpdateTripInput,
 } from "@/contracts/schemas";
 import type {
   PermissionPreset,
@@ -29,6 +30,24 @@ import {
   requireTripAndMember,
 } from "./helpers";
 
+function isInviteCodeUniqueViolation(err: unknown): boolean {
+  const e = err as {
+    code?: string;
+    constraint?: string;
+    detail?: string;
+    cause?: { code?: string; constraint?: string; detail?: string };
+  };
+  const code = e?.code ?? e?.cause?.code;
+  if (code !== "23505") return false;
+  const constraint = e?.constraint ?? e?.cause?.constraint ?? "";
+  const detail = e?.detail ?? e?.cause?.detail ?? "";
+  return (
+    constraint.includes("invite_code") ||
+    detail.includes("invite_code") ||
+    constraint === ""
+  );
+}
+
 export async function createTrip(
   input: CreateTripInput,
   sessionUserId: string,
@@ -44,143 +63,154 @@ export async function createTrip(
       : geocodeStopName(input.destination),
   ]);
 
-  const inviteCode = generateInviteCode("TRP");
   const resolvedPolicy = resolvePermissionsPolicy(
     input.permissionPreset,
     input.permissionsPolicy,
   );
 
-  return db.transaction(async (tx) => {
-    const [trip] = await tx
-      .insert(schema.trips)
-      .values({
-        name: input.name,
-        origin: input.origin,
-        destination: input.destination,
-        startDate: input.startDate,
-        endDate: input.endDate,
-        baseCurrency: input.baseCurrency,
-        timezone: input.timezone,
-        tripType: input.tripType,
-        permissionPreset: input.permissionPreset,
-        permissionsPolicy: resolvedPolicy,
-        budgetMinor: input.budgetMinor ?? null,
-        inviteCode,
-        status: "ACTIVE",
-        isDemo: false,
-      })
-      .returning();
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const inviteCode = generateInviteCode("TRP");
+    try {
+      return await db.transaction(async (tx) => {
+        const [trip] = await tx
+          .insert(schema.trips)
+          .values({
+            name: input.name,
+            origin: input.origin,
+            destination: input.destination,
+            startDate: input.startDate,
+            endDate: input.endDate,
+            baseCurrency: input.baseCurrency,
+            timezone: input.timezone,
+            tripType: input.tripType,
+            permissionPreset: input.permissionPreset,
+            permissionsPolicy: resolvedPolicy,
+            budgetMinor: input.budgetMinor ?? null,
+            inviteCode,
+            status: "ACTIVE",
+            isDemo: false,
+          })
+          .returning();
 
-    const [creator] = await tx
-      .insert(schema.tripMembers)
-      .values({
-        tripId: trip.id,
-        userId: sessionUserId,
-        displayName: input.creatorName,
-        email: input.creatorEmail || null,
-        upiId: input.creatorUpiId || null,
-        avatarColor: pickAvatarColor(0),
-        role: "ADMIN",
-        isCreator: true,
-        status: "ACTIVE",
-        joinedAt: new Date(),
-      })
-      .returning();
-
-    if (input.tripType === "ROUND_TRIP") {
-      const [originStop, destStop, returnHomeStop] = await tx
-        .insert(schema.routeStops)
-        .values([
-          {
+        const [creator] = await tx
+          .insert(schema.tripMembers)
+          .values({
             tripId: trip.id,
-            name: input.origin,
-            stopRole: "ORIGIN",
+            userId: sessionUserId,
+            displayName: input.creatorName,
+            email: input.creatorEmail || null,
+            upiId: input.creatorUpiId || null,
+            avatarColor: pickAvatarColor(0),
+            role: "ADMIN",
+            isCreator: true,
+            status: "ACTIVE",
+            joinedAt: new Date(),
+          })
+          .returning();
+
+        if (input.tripType === "ROUND_TRIP") {
+          const [originStop, destStop, returnHomeStop] = await tx
+            .insert(schema.routeStops)
+            .values([
+              {
+                tripId: trip.id,
+                name: input.origin,
+                stopRole: "ORIGIN",
+                legPhase: "OUTBOUND",
+                orderIndex: 0,
+                lat: originCoords?.lat ?? null,
+                lng: originCoords?.lng ?? null,
+              },
+              {
+                tripId: trip.id,
+                name: input.destination,
+                stopRole: "DESTINATION",
+                legPhase: "OUTBOUND",
+                orderIndex: 1,
+                lat: destCoords?.lat ?? null,
+                lng: destCoords?.lng ?? null,
+              },
+              {
+                tripId: trip.id,
+                name: input.origin,
+                stopRole: "RETURN_HOME",
+                legPhase: "RETURN",
+                orderIndex: 2,
+                lat: originCoords?.lat ?? null,
+                lng: originCoords?.lng ?? null,
+              },
+            ])
+            .returning();
+
+          await tx.insert(schema.routeLegs).values([
+            {
+              tripId: trip.id,
+              fromStopId: originStop.id,
+              toStopId: destStop.id,
+              legPhase: "OUTBOUND",
+              travelMode: input.initialTravelMode,
+            },
+            {
+              tripId: trip.id,
+              fromStopId: destStop.id,
+              toStopId: returnHomeStop.id,
+              legPhase: "RETURN",
+              travelMode: input.returnTravelMode,
+            },
+          ]);
+        } else {
+          const [originStop, destStop] = await tx
+            .insert(schema.routeStops)
+            .values([
+              {
+                tripId: trip.id,
+                name: input.origin,
+                stopRole: "ORIGIN",
+                legPhase: "OUTBOUND",
+                orderIndex: 0,
+                lat: originCoords?.lat ?? null,
+                lng: originCoords?.lng ?? null,
+              },
+              {
+                tripId: trip.id,
+                name: input.destination,
+                stopRole: "DESTINATION",
+                legPhase: "OUTBOUND",
+                orderIndex: 1,
+                lat: destCoords?.lat ?? null,
+                lng: destCoords?.lng ?? null,
+              },
+            ])
+            .returning();
+
+          await tx.insert(schema.routeLegs).values({
+            tripId: trip.id,
+            fromStopId: originStop.id,
+            toStopId: destStop.id,
             legPhase: "OUTBOUND",
-            orderIndex: 0,
-            lat: originCoords?.lat ?? null,
-            lng: originCoords?.lng ?? null,
-          },
-          {
-            tripId: trip.id,
-            name: input.destination,
-            stopRole: "DESTINATION",
-            legPhase: "OUTBOUND",
-            orderIndex: 1,
-            lat: destCoords?.lat ?? null,
-            lng: destCoords?.lng ?? null,
-          },
-          {
-            tripId: trip.id,
-            name: input.origin,
-            stopRole: "RETURN_HOME",
-            legPhase: "RETURN",
-            orderIndex: 2,
-            lat: originCoords?.lat ?? null,
-            lng: originCoords?.lng ?? null,
-          },
-        ])
-        .returning();
+            travelMode: input.initialTravelMode,
+          });
+        }
 
-      await tx.insert(schema.routeLegs).values([
-        {
+        await recordActivity(tx, {
           tripId: trip.id,
-          fromStopId: originStop.id,
-          toStopId: destStop.id,
-          legPhase: "OUTBOUND",
-          travelMode: input.initialTravelMode,
-        },
-        {
-          tripId: trip.id,
-          fromStopId: destStop.id,
-          toStopId: returnHomeStop.id,
-          legPhase: "RETURN",
-          travelMode: input.returnTravelMode,
-        },
-      ]);
-    } else {
-      const [originStop, destStop] = await tx
-        .insert(schema.routeStops)
-        .values([
-          {
-            tripId: trip.id,
-            name: input.origin,
-            stopRole: "ORIGIN",
-            legPhase: "OUTBOUND",
-            orderIndex: 0,
-            lat: originCoords?.lat ?? null,
-            lng: originCoords?.lng ?? null,
-          },
-          {
-            tripId: trip.id,
-            name: input.destination,
-            stopRole: "DESTINATION",
-            legPhase: "OUTBOUND",
-            orderIndex: 1,
-            lat: destCoords?.lat ?? null,
-            lng: destCoords?.lng ?? null,
-          },
-        ])
-        .returning();
+          actorMemberId: creator.id,
+          actorName: creator.displayName,
+          action: "TRIP_CREATED",
+          summary: `${creator.displayName} created ${input.tripType === "ROUND_TRIP" ? "round trip" : "trip"} "${trip.name}" (${trip.origin} → ${trip.destination})`,
+        });
 
-      await tx.insert(schema.routeLegs).values({
-        tripId: trip.id,
-        fromStopId: originStop.id,
-        toStopId: destStop.id,
-        legPhase: "OUTBOUND",
-        travelMode: input.initialTravelMode,
+        return { tripId: trip.id, inviteCode: trip.inviteCode };
       });
+    } catch (err) {
+      if (attempt < 4 && isInviteCodeUniqueViolation(err)) {
+        continue;
+      }
+      throw err;
     }
+  }
 
-    await recordActivity(tx, {
-      tripId: trip.id,
-      actorMemberId: creator.id,
-      actorName: creator.displayName,
-      action: "TRIP_CREATED",
-      summary: `${creator.displayName} created ${input.tripType === "ROUND_TRIP" ? "round trip" : "trip"} "${trip.name}" (${trip.origin} → ${trip.destination})`,
-    });
-
-    return { tripId: trip.id, inviteCode: trip.inviteCode };
-  });
+  throw new AppError(500, "INVITE_GENERATION_FAILED", "Could not allocate a unique invite code");
 }
 
 export async function createDemoRajasthanTrip(
@@ -188,9 +218,12 @@ export async function createDemoRajasthanTrip(
   options?: { fixedInviteCode?: string },
 ): Promise<{ tripId: string; inviteCode: string }> {
   const db = getDb();
-  const inviteCode = options?.fixedInviteCode ?? generateInviteCode("RAJ");
+  const maxAttempts = options?.fixedInviteCode ? 1 : 5;
 
-  return db.transaction(async (tx) => {
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const inviteCode = options?.fixedInviteCode ?? generateInviteCode("RAJ");
+    try {
+      return await db.transaction(async (tx) => {
     const [trip] = await tx
       .insert(schema.trips)
       .values({
@@ -560,8 +593,17 @@ export async function createDemoRajasthanTrip(
       },
     ]);
 
-    return { tripId: trip.id, inviteCode: trip.inviteCode };
-  });
+        return { tripId: trip.id, inviteCode: trip.inviteCode };
+      });
+    } catch (err) {
+      if (attempt < maxAttempts - 1 && isInviteCodeUniqueViolation(err)) {
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  throw new AppError(500, "INVITE_GENERATION_FAILED", "Could not allocate demo invite code");
 }
 
 export async function listTripsForSession(
@@ -580,34 +622,40 @@ export async function listTripsForSession(
     .where(eq(schema.tripMembers.userId, sessionUserId))
     .orderBy(desc(schema.trips.createdAt));
 
-  const items: UserTripListItemDTO[] = [];
-  for (const row of memberships) {
-    const allMembers = await db
-      .select({ id: schema.tripMembers.id })
-      .from(schema.tripMembers)
-      .where(eq(schema.tripMembers.tripId, row.trip.id));
+  if (memberships.length === 0) return [];
 
-    items.push({
-      tripId: row.trip.id,
-      name: row.trip.name,
-      origin: row.trip.origin,
-      destination: row.trip.destination,
-      startDate: row.trip.startDate,
-      endDate: row.trip.endDate,
-      baseCurrency: row.trip.baseCurrency as UserTripListItemDTO["baseCurrency"],
-      tripType: row.trip.tripType as TripType,
-      status: row.trip.status as UserTripListItemDTO["status"],
-      inviteCode: row.trip.inviteCode,
-      isDemo: row.trip.isDemo,
-      memberRole: row.member.role as UserTripListItemDTO["memberRole"],
-      isCreator: row.member.isCreator,
-      memberStatus: row.member.status as UserTripListItemDTO["memberStatus"],
-      displayName: row.member.displayName,
-      memberCount: allMembers.length,
-    });
-  }
+  const tripIds = [...new Set(memberships.map((m) => m.trip.id))];
+  const memberCounts = await db
+    .select({
+      tripId: schema.tripMembers.tripId,
+      memberCount: count(schema.tripMembers.id),
+    })
+    .from(schema.tripMembers)
+    .where(inArray(schema.tripMembers.tripId, tripIds))
+    .groupBy(schema.tripMembers.tripId);
 
-  return items;
+  const countByTripId = new Map(
+    memberCounts.map((row) => [row.tripId, Number(row.memberCount)]),
+  );
+
+  return memberships.map((row) => ({
+    tripId: row.trip.id,
+    name: row.trip.name,
+    origin: row.trip.origin,
+    destination: row.trip.destination,
+    startDate: row.trip.startDate,
+    endDate: row.trip.endDate,
+    baseCurrency: row.trip.baseCurrency as UserTripListItemDTO["baseCurrency"],
+    tripType: row.trip.tripType as TripType,
+    status: row.trip.status as UserTripListItemDTO["status"],
+    inviteCode: row.trip.inviteCode,
+    isDemo: row.trip.isDemo,
+    memberRole: row.member.role as UserTripListItemDTO["memberRole"],
+    isCreator: row.member.isCreator,
+    memberStatus: row.member.status as UserTripListItemDTO["memberStatus"],
+    displayName: row.member.displayName,
+    memberCount: countByTripId.get(row.trip.id) ?? 1,
+  }));
 }
 
 export async function getInvitePreview(inviteCode: string) {
@@ -623,13 +671,8 @@ export async function getInvitePreview(inviteCode: string) {
     throw new AppError(404, "INVITE_NOT_FOUND", "No trip found for that invite code");
   }
 
-  const members = await db
-    .select({
-      id: schema.tripMembers.id,
-      displayName: schema.tripMembers.displayName,
-      status: schema.tripMembers.status,
-      role: schema.tripMembers.role,
-    })
+  const [{ memberCount }] = await db
+    .select({ memberCount: count(schema.tripMembers.id) })
     .from(schema.tripMembers)
     .where(eq(schema.tripMembers.tripId, trip.id));
 
@@ -644,8 +687,7 @@ export async function getInvitePreview(inviteCode: string) {
     tripType: trip.tripType,
     status: trip.status,
     isDemo: trip.isDemo,
-    memberCount: members.length,
-    members,
+    memberCount: Number(memberCount),
   };
 }
 
@@ -661,7 +703,8 @@ export async function joinTripByInviteCode(
       .select()
       .from(schema.trips)
       .where(eq(schema.trips.inviteCode, normalized))
-      .limit(1);
+      .limit(1)
+      .for("update");
 
     if (!trip) {
       throw new AppError(404, "INVITE_NOT_FOUND", "Invalid invite code");
@@ -713,7 +756,29 @@ export async function joinTripByInviteCode(
         status: "ACTIVE",
         joinedAt: new Date(),
       })
+      .onConflictDoNothing()
       .returning();
+
+    if (!created) {
+      const [concurrentExisting] = await tx
+        .select()
+        .from(schema.tripMembers)
+        .where(
+          and(
+            eq(schema.tripMembers.tripId, trip.id),
+            eq(schema.tripMembers.userId, sessionUserId),
+          ),
+        )
+        .limit(1);
+      if (concurrentExisting) {
+        return {
+          tripId: trip.id,
+          member: mapMemberRow(concurrentExisting),
+          alreadyMember: true,
+        };
+      }
+      throw new AppError(409, "JOIN_CONFLICT", "Could not join trip due to a concurrent update.");
+    }
 
     await bumpTripVersions(tx, trip.id);
     await recordActivity(tx, {
@@ -751,6 +816,7 @@ export async function updateTripSettings(
       tx,
       tripId,
       auth,
+      { forUpdate: true },
     );
 
     if (!permissions.canEditTripSettings) {
@@ -856,6 +922,7 @@ export async function closeTrip(
       tx,
       tripId,
       auth,
+      { forUpdate: true },
     );
     if (!permissions.canEditTripSettings) {
       throw new AppError(
@@ -895,6 +962,7 @@ export async function reopenTrip(
       tx,
       tripId,
       auth,
+      { forUpdate: true },
     );
     if (!permissions.canEditTripSettings) {
       throw new AppError(
@@ -929,6 +997,9 @@ export async function updateTripMember(
   input: UpdateMemberInput,
   auth: AuthContext,
 ): Promise<TripWorkspaceDTO> {
+  if (!isValidUuid(targetMemberId)) {
+    throw new AppError(400, "INVALID_ID", "Invalid member ID format");
+  }
   const db = getDb();
 
   await db.transaction(async (tx) => {
@@ -936,6 +1007,7 @@ export async function updateTripMember(
       tx,
       tripId,
       auth,
+      { forUpdate: true },
     );
     const isSelf = actor.id === targetMemberId;
 
@@ -1048,13 +1120,21 @@ export async function updateTripMember(
     }
 
     const nextStatus = input.status ?? (target.status as "ACTIVE" | "LEFT");
-    let nextLeftAt = target.leftAt;
-    if (input.leftAt !== undefined) {
-      nextLeftAt = input.leftAt ? new Date(input.leftAt) : null;
-    } else if (input.status === "LEFT" && target.status !== "LEFT") {
-      nextLeftAt = new Date();
-    } else if (input.status === "ACTIVE" && target.status === "LEFT") {
+    let nextLeftAt: Date | null;
+    if (nextStatus === "ACTIVE") {
       nextLeftAt = null;
+    } else {
+      if (input.leftAt === null) {
+        throw new AppError(
+          400,
+          "INVALID_MEMBER_DATES",
+          "Members marked as LEFT must have a leave timestamp.",
+        );
+      }
+      nextLeftAt =
+        input.leftAt !== undefined
+          ? new Date(input.leftAt)
+          : (target.leftAt ?? new Date());
     }
 
     const nextJoinedAt = input.joinedAt ? new Date(input.joinedAt) : target.joinedAt;
@@ -1107,6 +1187,9 @@ export async function verifyDemoSwitchMember(
   tripId: string,
   memberId: string,
 ): Promise<TripMemberDTO> {
+  if (!isValidUuid(tripId) || !isValidUuid(memberId)) {
+    throw new AppError(400, "INVALID_ID", "Invalid trip or member ID format");
+  }
   const db = getDb();
   const [trip] = await db
     .select()

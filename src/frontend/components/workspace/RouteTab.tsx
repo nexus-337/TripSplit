@@ -29,6 +29,10 @@ import {
   type TripWorkspaceDTO,
 } from "@/contracts/types";
 import { formatCurrency } from "@/domain/currency";
+import {
+  formatDateTimeInputInZone,
+  zonedDateTimeInputToUtcIso,
+} from "@/domain/eligibility";
 import { evaluateTripPermissions } from "@/domain/permissions";
 import { computeCurrentTripStage } from "@/domain/route";
 import {
@@ -59,14 +63,6 @@ function formatDuration(mins: number | null): string | null {
   if (hours > 0) parts.push(`${hours}h`);
   if (rem > 0 && days === 0) parts.push(`${rem}m`);
   return parts.join(" ") || "0m";
-}
-
-function toInputDateTime(iso: string | null): string {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 export function RouteTab({
@@ -193,8 +189,12 @@ export function RouteTab({
         expectedRouteVersion: trip.routeVersion,
         incomingTravelMode: incomingMode,
         outgoingTravelMode: outgoingMode,
-        arrivalAt: newArrival ? new Date(newArrival).toISOString() : null,
-        departureAt: newDeparture ? new Date(newDeparture).toISOString() : null,
+        arrivalAt: newArrival
+          ? zonedDateTimeInputToUtcIso(newArrival, trip.timezone)
+          : null,
+        departureAt: newDeparture
+          ? zonedDateTimeInputToUtcIso(newDeparture, trip.timezone)
+          : null,
         durationMinutes: newDuration.trim() ? Number(newDuration) : null,
         notes: newNotes.trim() || null,
         lat: newCoords.lat,
@@ -215,8 +215,8 @@ export function RouteTab({
     setEditingStop(stop);
     setEditName(stop.name);
     setEditCoords({ lat: stop.lat, lng: stop.lng });
-    setEditArrival(toInputDateTime(stop.arrivalAt));
-    setEditDeparture(toInputDateTime(stop.departureAt));
+    setEditArrival(formatDateTimeInputInZone(stop.arrivalAt, trip.timezone));
+    setEditDeparture(formatDateTimeInputInZone(stop.departureAt, trip.timezone));
     setEditDuration(
       stop.durationMinutes != null ? String(stop.durationMinutes) : "",
     );
@@ -231,9 +231,11 @@ export function RouteTab({
       const next = await apiClient.updateStop(trip.id, editingStop.id, {
         expectedVersion: editingStop.version,
         name: editName,
-        arrivalAt: editArrival ? new Date(editArrival).toISOString() : null,
+        arrivalAt: editArrival
+          ? zonedDateTimeInputToUtcIso(editArrival, trip.timezone)
+          : null,
         departureAt: editDeparture
-          ? new Date(editDeparture).toISOString()
+          ? zonedDateTimeInputToUtcIso(editDeparture, trip.timezone)
           : null,
         durationMinutes: editDuration.trim() ? Number(editDuration) : null,
         notes: editNotes.trim() || null,
@@ -1024,7 +1026,7 @@ export function RouteTab({
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
-                Planned Arrival (optional)
+                Planned Arrival ({trip.timezone})
               </label>
               <Input
                 type="datetime-local"
@@ -1034,7 +1036,7 @@ export function RouteTab({
             </div>
             <div>
               <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
-                Planned Departure (optional)
+                Planned Departure ({trip.timezone})
               </label>
               <Input
                 type="datetime-local"
@@ -1107,7 +1109,7 @@ export function RouteTab({
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
-                Arrival
+                Arrival ({trip.timezone})
               </label>
               <Input
                 type="datetime-local"
@@ -1117,7 +1119,7 @@ export function RouteTab({
             </div>
             <div>
               <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
-                Departure
+                Departure ({trip.timezone})
               </label>
               <Input
                 type="datetime-local"

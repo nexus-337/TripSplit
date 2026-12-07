@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -8,6 +8,10 @@ import {
   Lock,
   Sparkles,
 } from "lucide-react";
+import {
+  MAX_FX_RATE_MICROS,
+  MAX_MONEY_MINOR,
+} from "@/contracts/schemas";
 import {
   EXPENSE_CATEGORIES,
   SPLIT_TYPES,
@@ -32,6 +36,8 @@ import {
 import {
   evaluateMemberEligibility,
   formatLocalDateInZone,
+  formatLocalTimeInZone,
+  localDateTimeToUtcIso,
 } from "@/domain/eligibility";
 import { computeExpenseSplits } from "@/domain/finance";
 import { evaluateTripPermissions } from "@/domain/permissions";
@@ -43,56 +49,6 @@ import {
 } from "@/frontend/lib/api-client";
 import { CATEGORY_META } from "../TravelModeBadge";
 import { Badge, Button, Input, Modal, Select } from "../ui/Primitives";
-
-function getLocalTimeInZone(instant: Date, timeZone: string): string {
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone,
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).formatToParts(instant);
-  const hour = parts.find((p) => p.type === "hour")?.value ?? "12";
-  const min = parts.find((p) => p.type === "minute")?.value ?? "00";
-  return `${hour === "24" ? "00" : hour}:${min}`;
-}
-
-function localDateTimeToUtcIso(
-  dateStr: string,
-  timeStr: string,
-  timeZone: string,
-): string {
-  const safeTime = /^\d{2}:\d{2}$/.test(timeStr) ? timeStr : "12:00";
-  const [y, m, d] = dateStr.split("-").map(Number);
-  const [hh, mm] = safeTime.split(":").map(Number);
-  const desiredUtcWall = Date.UTC(y, m - 1, d, hh, mm, 0);
-
-  let guess = desiredUtcWall;
-  for (let i = 0; i < 2; i++) {
-    const dt = new Date(guess);
-    const zoneParts = new Intl.DateTimeFormat("en-CA", {
-      timeZone,
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-      hour12: false,
-    }).formatToParts(dt);
-
-    const zy = Number(zoneParts.find((p) => p.type === "year")?.value);
-    const zm = Number(zoneParts.find((p) => p.type === "month")?.value);
-    const zd = Number(zoneParts.find((p) => p.type === "day")?.value);
-    let zh = Number(zoneParts.find((p) => p.type === "hour")?.value);
-    if (zh === 24) zh = 0;
-    const zmin = Number(zoneParts.find((p) => p.type === "minute")?.value);
-    const zsec = Number(zoneParts.find((p) => p.type === "second")?.value);
-
-    const wallInZone = Date.UTC(zy, zm - 1, zd, zh, zmin, zsec);
-    guess += desiredUtcWall - wallInZone;
-  }
-  return new Date(guess).toISOString();
-}
 
 export function ExpenseModal({
   open,
@@ -130,7 +86,7 @@ export function ExpenseModal({
     formatLocalDateInZone(new Date(), trip.timezone),
   );
   const [timeStr, setTimeStr] = useState(() =>
-    getLocalTimeInZone(new Date(), trip.timezone),
+    formatLocalTimeInZone(new Date(), trip.timezone),
   );
   const [precision, setPrecision] = useState<IncurredPrecision>("TIMESTAMP");
   const [isAdvanceFixed, setIsAdvanceFixed] = useState(false);
@@ -142,6 +98,7 @@ export function ExpenseModal({
   const [notes, setNotes] = useState("");
 
   const [selectedMap, setSelectedMap] = useState<Record<string, boolean>>({});
+  const touchedParticipantsRef = useRef(false);
   const [exactInputs, setExactInputs] = useState<Record<string, string>>({});
   const [pctInputs, setPctInputs] = useState<Record<string, string>>({});
   const [shareInputs, setShareInputs] = useState<Record<string, string>>({});
@@ -169,6 +126,7 @@ export function ExpenseModal({
     setFormError(null);
 
     if (editingExpense) {
+      touchedParticipantsRef.current = true;
       setTitle(editingExpense.title);
       setCategory(editingExpense.category);
       setOriginalCurrency(editingExpense.originalCurrency);
@@ -181,7 +139,7 @@ export function ExpenseModal({
       setFxRateInput(String(microsToRate(editingExpense.fxRateMicros)));
       const d = new Date(editingExpense.incurredAt);
       setDateStr(formatLocalDateInZone(d, trip.timezone));
-      setTimeStr(getLocalTimeInZone(d, trip.timezone));
+      setTimeStr(formatLocalTimeInZone(d, trip.timezone));
       setPrecision(editingExpense.incurredPrecision);
       setIsAdvanceFixed(editingExpense.isAdvanceFixed);
       setPaidByMemberId(editingExpense.paidByMemberId);
@@ -219,9 +177,10 @@ export function ExpenseModal({
 
     const now = new Date();
     const todayStr = formatLocalDateInZone(now, trip.timezone);
-    const nowTime = getLocalTimeInZone(now, trip.timezone);
+    const nowTime = formatLocalTimeInZone(now, trip.timezone);
     const nowIso = now.toISOString();
 
+    touchedParticipantsRef.current = false;
     setTitle("");
     setCategory("FOOD");
     setOriginalCurrency(trip.baseCurrency);
@@ -281,6 +240,7 @@ export function ExpenseModal({
   }, [members, incurredAtIso, precision, trip.timezone, stopId, stopOrderById]);
 
   function applyEligibleDefaults() {
+    touchedParticipantsRef.current = false;
     const nextSel: Record<string, boolean> = {};
     for (const m of members) {
       nextSel[m.id] = eligibilityByMember.get(m.id)?.eligible ?? true;
@@ -290,7 +250,26 @@ export function ExpenseModal({
 
   useEffect(() => {
     if (!open || editingExpense) return;
-    applyEligibleDefaults();
+    if (!touchedParticipantsRef.current) {
+      applyEligibleDefaults();
+      return;
+    }
+    // Preserve manual participant selections when date/time/stop changes;
+    // only auto-uncheck members who became ineligible if user cannot override.
+    if (!perms.canOverrideEligibility) {
+      setSelectedMap((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const m of members) {
+          const isElig = eligibilityByMember.get(m.id)?.eligible ?? true;
+          if (!isElig && next[m.id]) {
+            next[m.id] = false;
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dateStr, timeStr, precision, stopId]);
 
@@ -342,6 +321,7 @@ export function ExpenseModal({
   }, [legs, stopId]);
 
   function selectMemberSubset(memberIds: string[]) {
+    touchedParticipantsRef.current = true;
     const allowed = new Set(memberIds);
     const nextSel: Record<string, boolean> = {};
     for (const m of members) {
@@ -356,26 +336,59 @@ export function ExpenseModal({
     setFxRateInput(String(getDefaultFxRate(nextCurrency, trip.baseCurrency)));
   }
 
-  const parsedAmounts = useMemo(() => {
+  const parsedAmountState = useMemo(() => {
     try {
-      if (!amountInput.trim()) return null;
+      if (!amountInput.trim()) return { valid: null, error: null as string | null };
       const origMinor = majorToMinor(amountInput.trim(), originalCurrency);
-      if (origMinor <= 0) return null;
+      if (origMinor <= 0) {
+        return { valid: null, error: "Enter a positive amount." };
+      }
+      if (origMinor > MAX_MONEY_MINOR) {
+        return {
+          valid: null,
+          error: "Amount exceeds the maximum supported limit.",
+        };
+      }
       const rateNum =
         originalCurrency === trip.baseCurrency ? 1 : Number(fxRateInput || "0");
-      if (!Number.isFinite(rateNum) || rateNum <= 0) return null;
+      if (!Number.isFinite(rateNum) || rateNum <= 0) {
+        return { valid: null, error: "Enter a valid positive FX rate." };
+      }
       const fxMicros = rateToMicros(rateNum);
+      if (fxMicros > MAX_FX_RATE_MICROS) {
+        return {
+          valid: null,
+          error: "FX rate exceeds the maximum supported limit.",
+        };
+      }
       const baseMinor = convertMinorToBase({
         originalAmountMinor: origMinor,
         originalCurrency,
         baseCurrency: trip.baseCurrency,
         fxRateMicros: fxMicros,
       });
-      return { origMinor, fxMicros, baseMinor };
+      if (baseMinor <= 0) {
+        return {
+          valid: null,
+          error: `Converted amount rounds to 0 in ${trip.baseCurrency}. Increase amount or FX rate.`,
+        };
+      }
+      if (!Number.isSafeInteger(baseMinor) || baseMinor > MAX_MONEY_MINOR) {
+        return {
+          valid: null,
+          error: `Converted ${trip.baseCurrency} amount exceeds the maximum supported limit.`,
+        };
+      }
+      return { valid: { origMinor, fxMicros, baseMinor }, error: null };
     } catch {
-      return null;
+      return {
+        valid: null,
+        error: "Enter a valid positive amount and FX rate.",
+      };
     }
   }, [amountInput, originalCurrency, fxRateInput, trip.baseCurrency]);
+
+  const parsedAmounts = parsedAmountState.valid;
 
   const selectedMembers = useMemo(
     () => members.filter((m) => selectedMap[m.id]),
@@ -469,12 +482,25 @@ export function ExpenseModal({
     setFormError(null);
 
     if (!parsedAmounts) {
-      setFormError("Enter a valid positive amount and FX rate.");
+      setFormError(
+        parsedAmountState.error ?? "Enter a valid positive amount and FX rate.",
+      );
       return;
     }
     if (selectedMembers.length === 0) {
       setFormError("Select at least one participant to split among.");
       return;
+    }
+    if (!perms.canOverrideEligibility) {
+      const blockedSelected = selectedMembers.find(
+        (m) => !(eligibilityByMember.get(m.id)?.eligible ?? true),
+      );
+      if (blockedSelected) {
+        setFormError(
+          `${blockedSelected.displayName} is not eligible for this expense date/stop. Uncheck them or click "Reset to eligible" to save.`,
+        );
+        return;
+      }
     }
     if (liveSplitPreview.error) {
       setFormError(liveSplitPreview.error);
@@ -849,11 +875,21 @@ export function ExpenseModal({
           </div>
 
           <div className="space-y-2">
+            {splitType === "EXACT" && originalCurrency !== trip.baseCurrency && (
+              <div className="rounded-lg border border-cyan-500/30 bg-cyan-500/8 px-3 py-1.5 text-[11px] text-cyan-300">
+                Exact split inputs are in trip base currency ({trip.baseCurrency}
+                {parsedAmounts
+                  ? `, total ${formatCurrency(parsedAmounts.baseMinor, trip.baseCurrency)}`
+                  : ""}
+                ).
+              </div>
+            )}
             {members.map((m) => {
               const elig = eligibilityByMember.get(m.id);
               const isEligible = elig?.eligible ?? true;
               const checked = Boolean(selectedMap[m.id]);
               const blocked = !isEligible && !perms.canOverrideEligibility;
+              const disableCheckbox = blocked && !checked;
               const previewShare = liveSplitPreview.splits?.get(m.id);
 
               return (
@@ -863,19 +899,22 @@ export function ExpenseModal({
                 >
                   <label
                     className={`flex items-center gap-2.5 text-xs ${
-                      blocked ? "opacity-60 cursor-not-allowed" : "cursor-pointer"
+                      disableCheckbox
+                        ? "opacity-60 cursor-not-allowed"
+                        : "cursor-pointer"
                     }`}
                   >
                     <input
                       type="checkbox"
                       checked={checked}
-                      disabled={blocked}
-                      onChange={(e) =>
+                      disabled={disableCheckbox}
+                      onChange={(e) => {
+                        touchedParticipantsRef.current = true;
                         setSelectedMap((prev) => ({
                           ...prev,
                           [m.id]: e.target.checked,
-                        }))
-                      }
+                        }));
+                      }}
                       className="h-4 w-4 accent-cyan-500"
                     />
                     <span className="font-medium">{m.displayName}</span>
@@ -889,34 +928,43 @@ export function ExpenseModal({
                         {elig?.reason === "JOINED_LATER"
                           ? perms.canOverrideEligibility
                             ? "Joined later (Admin override)"
-                            : "Joined later"
+                            : checked
+                              ? "Joined later — uncheck to save"
+                              : "Joined later"
                           : perms.canOverrideEligibility
                             ? "Left early (Admin override)"
-                            : "Left early"}
+                            : checked
+                              ? "Left early — uncheck to save"
+                              : "Left early"}
                       </Badge>
                     )}
                   </label>
 
                   <div className="flex items-center gap-2">
                     {checked && splitType === "EXACT" && (
-                      <Input
-                        type="number"
-                        step={
-                          CURRENCY_META[trip.baseCurrency].decimals === 0
-                            ? "1"
-                            : "any"
-                        }
-                        min="0"
-                        placeholder="0.00"
-                        value={exactInputs[m.id] ?? ""}
-                        onChange={(e) =>
-                          setExactInputs((prev) => ({
-                            ...prev,
-                            [m.id]: e.target.value,
-                          }))
-                        }
-                        className="h-8 w-24 font-mono-num text-xs"
-                      />
+                      <div className="flex items-center gap-1">
+                        <span className="text-xs text-[var(--text-muted)]">
+                          {CURRENCY_META[trip.baseCurrency].symbol}
+                        </span>
+                        <Input
+                          type="number"
+                          step={
+                            CURRENCY_META[trip.baseCurrency].decimals === 0
+                              ? "1"
+                              : "any"
+                          }
+                          min="0"
+                          placeholder="0.00"
+                          value={exactInputs[m.id] ?? ""}
+                          onChange={(e) =>
+                            setExactInputs((prev) => ({
+                              ...prev,
+                              [m.id]: e.target.value,
+                            }))
+                          }
+                          className="h-8 w-24 font-mono-num text-xs"
+                        />
+                      </div>
                     )}
                     {checked && splitType === "PERCENTAGE" && (
                       <div className="flex items-center gap-1">

@@ -1,5 +1,10 @@
 import { and, eq } from "drizzle-orm";
-import type { CreateExpenseInput, UpdateExpenseInput } from "@/contracts/schemas";
+import {
+  isValidUuid,
+  MAX_MONEY_MINOR,
+  type CreateExpenseInput,
+  type UpdateExpenseInput,
+} from "@/contracts/schemas";
 import type {
   ExpenseCategory,
   SupportedCurrency,
@@ -107,6 +112,13 @@ function validateExpenseDomainInputs(params: {
       "Converted base currency amount must be greater than zero",
     );
   }
+  if (!Number.isSafeInteger(amountMinor) || amountMinor > MAX_MONEY_MINOR) {
+    throw new AppError(
+      400,
+      "AMOUNT_TOO_LARGE",
+      "Converted base currency amount exceeds maximum supported limit",
+    );
+  }
 
   let computedSplits;
   try {
@@ -133,7 +145,7 @@ function validateExpenseDomainInputs(params: {
         );
         return {
           ...p,
-          isAdminOverride: !elig.eligible || Boolean(p.isAdminOverride),
+          isAdminOverride: !elig.eligible,
         };
       }),
     });
@@ -160,7 +172,7 @@ export async function createExpense(
       tx,
       tripId,
       auth,
-      { requireActiveTrip: true },
+      { requireActiveTrip: true, forUpdate: true },
     );
 
     if (!permissions.canCreateExpense) {
@@ -269,6 +281,9 @@ export async function updateExpense(
   input: UpdateExpenseInput,
   auth: AuthContext,
 ): Promise<TripWorkspaceDTO> {
+  if (!isValidUuid(expenseId)) {
+    throw new AppError(400, "INVALID_ID", "Invalid expense ID format");
+  }
   const db = getDb();
 
   await db.transaction(async (tx) => {
@@ -276,7 +291,7 @@ export async function updateExpense(
       tx,
       tripId,
       auth,
-      { requireActiveTrip: true },
+      { requireActiveTrip: true, forUpdate: true },
     );
 
     const [existing] = await tx
@@ -337,7 +352,7 @@ export async function updateExpense(
       input,
     });
 
-    await tx
+    const updatedExpenses = await tx
       .update(schema.expenses)
       .set({
         title: input.title,
@@ -356,7 +371,22 @@ export async function updateExpense(
         notes: input.notes ?? null,
         version: existing.version + 1,
       })
-      .where(eq(schema.expenses.id, expenseId));
+      .where(
+        and(
+          eq(schema.expenses.id, expenseId),
+          eq(schema.expenses.tripId, tripId),
+          eq(schema.expenses.version, input.expectedVersion),
+        ),
+      )
+      .returning({ id: schema.expenses.id });
+
+    if (updatedExpenses.length === 0) {
+      throw new AppError(
+        409,
+        "EXPENSE_CONFLICT",
+        "This expense was edited by someone else. Synced latest details.",
+      );
+    }
 
     const oldSplits = await tx
       .select({ memberId: schema.expenseSplits.memberId })
@@ -420,6 +450,9 @@ export async function deleteExpense(
   expenseId: string,
   auth: AuthContext,
 ): Promise<TripWorkspaceDTO> {
+  if (!isValidUuid(expenseId)) {
+    throw new AppError(400, "INVALID_ID", "Invalid expense ID format");
+  }
   const db = getDb();
 
   await db.transaction(async (tx) => {
@@ -427,7 +460,7 @@ export async function deleteExpense(
       tx,
       tripId,
       auth,
-      { requireActiveTrip: true },
+      { requireActiveTrip: true, forUpdate: true },
     );
 
     const [existing] = await tx

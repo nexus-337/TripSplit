@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isValidIanaTimeZone } from "@/domain/eligibility";
 import {
   BASIC_PERMISSION_SCOPES,
   EXPENSE_CATEGORIES,
@@ -16,6 +17,30 @@ import {
 } from "./types";
 
 const dateOnlyRegex = /^\d{4}-\d{2}-\d{2}$/;
+export const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isValidUuid(value: unknown): value is string {
+  return typeof value === "string" && UUID_REGEX.test(value);
+}
+
+/**
+ * Upper bounds compatible with PostgreSQL 32-bit signed `integer` columns
+ * (max 2,147,483,647) while comfortably supporting multi-million trips.
+ */
+export const MAX_MONEY_MINOR = 2_000_000_000;
+export const MAX_FX_RATE_MICROS = 1_000_000_000;
+export const MAX_SPLIT_WEIGHT_OR_BPS = 10_000_000;
+export const MAX_VERSION = 2_000_000_000;
+
+const ianaTimezoneSchema = z
+  .string()
+  .trim()
+  .min(2)
+  .max(80)
+  .refine(isValidIanaTimeZone, {
+    message: "Timezone must be a valid IANA timezone identifier (e.g. Asia/Kolkata)",
+  });
 
 export const permissionsPolicySchema = z.object({
   routeAddEdit: z.enum(BASIC_PERMISSION_SCOPES),
@@ -43,12 +68,18 @@ export const createTripSchema = z
     startDate: z.string().regex(dateOnlyRegex, "Start date must be YYYY-MM-DD"),
     endDate: z.string().regex(dateOnlyRegex, "End date must be YYYY-MM-DD"),
     baseCurrency: z.enum(SUPPORTED_CURRENCIES).default("INR"),
-    timezone: z.string().trim().min(2).max(80).default("Asia/Kolkata"),
+    timezone: ianaTimezoneSchema.default("Asia/Kolkata"),
     tripType: z.enum(TRIP_TYPES).default("ONE_WAY"),
     returnTravelMode: z.enum(TRAVEL_MODES).default("TRAIN"),
     permissionPreset: z.enum(PERMISSION_PRESETS).default("BALANCED"),
     permissionsPolicy: permissionsPolicySchema.optional(),
-    budgetMinor: z.number().int().positive().nullable().optional(),
+    budgetMinor: z
+      .number()
+      .int()
+      .positive()
+      .max(MAX_MONEY_MINOR, "Budget exceeds maximum supported amount")
+      .nullable()
+      .optional(),
     initialTravelMode: z.enum(TRAVEL_MODES).default("TRAIN"),
     creatorName: z.string().trim().min(1, "Your name is required").max(60),
     creatorEmail: z.string().trim().email().optional().or(z.literal("")),
@@ -65,15 +96,25 @@ export const updateTripSchema = z
     startDate: z.string().regex(dateOnlyRegex).optional(),
     endDate: z.string().regex(dateOnlyRegex).optional(),
     baseCurrency: z.enum(SUPPORTED_CURRENCIES).optional(),
-    timezone: z.string().trim().min(2).max(80).optional(),
-    budgetMinor: z.number().int().positive().nullable().optional(),
+    timezone: ianaTimezoneSchema.optional(),
+    budgetMinor: z
+      .number()
+      .int()
+      .positive()
+      .max(MAX_MONEY_MINOR, "Budget exceeds maximum supported amount")
+      .nullable()
+      .optional(),
     permissionPreset: z.enum(PERMISSION_PRESETS).optional(),
     permissionsPolicy: permissionsPolicySchema.optional(),
     categoryBudgets: z
       .array(
         z.object({
           category: z.enum(EXPENSE_CATEGORIES),
-          limitMinor: z.number().int().positive(),
+          limitMinor: z
+            .number()
+            .int()
+            .positive()
+            .max(MAX_MONEY_MINOR, "Category budget exceeds maximum supported amount"),
         }),
       )
       .optional(),
@@ -114,7 +155,7 @@ export const createStopSchema = z.object({
   name: z.string().trim().min(2, "Stop name is required").max(120),
   insertAfterStopId: z.string().uuid().optional(),
   legPhase: z.enum(LEG_PHASES).optional(),
-  expectedRouteVersion: z.number().int().nonnegative(),
+  expectedRouteVersion: z.number().int().nonnegative().max(MAX_VERSION),
   incomingTravelMode: z.enum(TRAVEL_MODES).default("CAR"),
   outgoingTravelMode: z.enum(TRAVEL_MODES).default("CAR"),
   arrivalAt: z.string().datetime().nullable().optional(),
@@ -126,7 +167,7 @@ export const createStopSchema = z.object({
 });
 
 export const updateStopSchema = z.object({
-  expectedVersion: z.number().int().nonnegative(),
+  expectedVersion: z.number().int().nonnegative().max(MAX_VERSION),
   name: z.string().trim().min(2).max(120).optional(),
   arrivalAt: z.string().datetime().nullable().optional(),
   departureAt: z.string().datetime().nullable().optional(),
@@ -137,30 +178,30 @@ export const updateStopSchema = z.object({
 });
 
 export const deleteStopSchema = z.object({
-  expectedRouteVersion: z.number().int().nonnegative(),
+  expectedRouteVersion: z.number().int().nonnegative().max(MAX_VERSION),
   bridgedTravelMode: z.enum(TRAVEL_MODES).optional(),
 });
 
 export const reorderRouteSchema = z.object({
-  expectedRouteVersion: z.number().int().nonnegative(),
+  expectedRouteVersion: z.number().int().nonnegative().max(MAX_VERSION),
   orderedStopIds: z.array(z.string().uuid()).min(2),
 });
 
 export const convertTripTypeSchema = z.object({
-  expectedRouteVersion: z.number().int().nonnegative(),
+  expectedRouteVersion: z.number().int().nonnegative().max(MAX_VERSION),
   action: z.enum(["ENABLE_ROUND_TRIP", "MIRROR_OUTBOUND", "CONVERT_TO_ONE_WAY"]),
   returnTravelMode: z.enum(TRAVEL_MODES).default("TRAIN"),
 });
 
 export const updateLegSchema = z.object({
-  expectedRouteVersion: z.number().int().nonnegative(),
+  expectedRouteVersion: z.number().int().nonnegative().max(MAX_VERSION),
   travelMode: z.enum(TRAVEL_MODES),
   estimatedMinutes: z.number().int().nonnegative().max(100000).nullable().optional(),
   notes: z.string().trim().max(300).nullable().optional(),
 });
 
 export const upsertLegVariantSchema = z.object({
-  expectedRouteVersion: z.number().int().nonnegative(),
+  expectedRouteVersion: z.number().int().nonnegative().max(MAX_VERSION),
   variantId: z.string().uuid().optional(),
   label: z.string().trim().min(1).max(80),
   travelMode: z.enum(TRAVEL_MODES),
@@ -168,22 +209,41 @@ export const upsertLegVariantSchema = z.object({
 });
 
 export const deleteLegVariantSchema = z.object({
-  expectedRouteVersion: z.number().int().nonnegative(),
+  expectedRouteVersion: z.number().int().nonnegative().max(MAX_VERSION),
 });
 
 export const expenseParticipantInputSchema = z.object({
   memberId: z.string().uuid(),
-  exactAmountMinor: z.number().int().nonnegative().optional(),
-  rawWeightOrBps: z.number().int().nonnegative().optional(),
+  exactAmountMinor: z
+    .number()
+    .int()
+    .nonnegative()
+    .max(MAX_MONEY_MINOR, "Split amount exceeds maximum supported amount")
+    .optional(),
+  rawWeightOrBps: z
+    .number()
+    .int()
+    .nonnegative()
+    .max(MAX_SPLIT_WEIGHT_OR_BPS, "Split weight exceeds maximum supported value")
+    .optional(),
   isAdminOverride: z.boolean().optional(),
 });
 
 export const createExpenseSchema = z.object({
   title: z.string().trim().min(1, "Expense title is required").max(120),
   category: z.enum(EXPENSE_CATEGORIES),
-  originalAmountMinor: z.number().int().positive("Amount must be greater than zero"),
+  originalAmountMinor: z
+    .number()
+    .int()
+    .positive("Amount must be greater than zero")
+    .max(MAX_MONEY_MINOR, "Amount exceeds maximum supported limit"),
   originalCurrency: z.enum(SUPPORTED_CURRENCIES),
-  fxRateMicros: z.number().int().positive().default(1_000_000),
+  fxRateMicros: z
+    .number()
+    .int()
+    .positive()
+    .max(MAX_FX_RATE_MICROS, "FX rate exceeds maximum supported limit")
+    .default(1_000_000),
   incurredAt: z.string().datetime(),
   incurredPrecision: z.enum(INCURRED_PRECISIONS).default("TIMESTAMP"),
   isAdvanceFixed: z.boolean().default(false),
@@ -197,14 +257,18 @@ export const createExpenseSchema = z.object({
 });
 
 export const updateExpenseSchema = createExpenseSchema.extend({
-  expectedVersion: z.number().int().nonnegative(),
+  expectedVersion: z.number().int().nonnegative().max(MAX_VERSION),
 });
 
 export const recordSettlementSchema = z
   .object({
     fromMemberId: z.string().uuid(),
     toMemberId: z.string().uuid(),
-    amountMinor: z.number().int().positive(),
+    amountMinor: z
+      .number()
+      .int()
+      .positive()
+      .max(MAX_MONEY_MINOR, "Settlement amount exceeds maximum supported limit"),
     note: z.string().trim().max(250).nullable().optional(),
     idempotencyKey: z.string().trim().min(4).max(120).optional(),
   })

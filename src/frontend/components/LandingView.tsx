@@ -41,6 +41,11 @@ function extractInviteCode(raw: string): string {
   return trimmed.toUpperCase();
 }
 
+function toLocalDateInputValue(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
 export function LandingView() {
   const router = useRouter();
   const [myTrips, setMyTrips] = useState<UserTripListItemDTO[]>([]);
@@ -49,11 +54,6 @@ export function LandingView() {
   const [createLoading, setCreateLoading] = useState(false);
   const [joinLoading, setJoinLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  const today = new Date().toISOString().slice(0, 10);
-  const nextWeek = new Date(Date.now() + 5 * 86_400_000)
-    .toISOString()
-    .slice(0, 10);
 
   const [tripName, setTripName] = useState("");
   const [origin, setOrigin] = useState("");
@@ -66,8 +66,8 @@ export function LandingView() {
     lat: number | null;
     lng: number | null;
   }>({ lat: null, lng: null });
-  const [startDate, setStartDate] = useState(today);
-  const [endDate, setEndDate] = useState(nextWeek);
+  const [startDate, setStartDate] = useState("");
+  const [endDate, setEndDate] = useState("");
   const [baseCurrency, setBaseCurrency] = useState<SupportedCurrency>("INR");
   const [tripType, setTripType] = useState<TripType>("ONE_WAY");
   const [initialTravelMode, setInitialTravelMode] = useState<TravelMode>("TRAIN");
@@ -83,6 +83,13 @@ export function LandingView() {
   const [joinCodeInput, setJoinCodeInput] = useState("");
   const [joinName, setJoinName] = useState("");
   const [joinUpiId, setJoinUpiId] = useState("");
+
+  useEffect(() => {
+    const now = new Date();
+    const future = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 5);
+    setStartDate((prev) => prev || toLocalDateInputValue(now));
+    setEndDate((prev) => prev || toLocalDateInputValue(future));
+  }, []);
 
   useEffect(() => {
     let active = true;

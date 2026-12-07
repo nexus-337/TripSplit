@@ -4,6 +4,7 @@ import {
   handleApiError,
   parseJsonBody,
   readAuthContext,
+  requireUuidParam,
 } from "@/server/http/routeHandler";
 import {
   getTripWorkspace,
@@ -18,6 +19,7 @@ export async function GET(
 ) {
   try {
     const { id } = await context.params;
+    requireUuidParam(id, "trip ID");
     const auth = await readAuthContext(request, id);
     const workspace = await getTripWorkspace(id, auth);
     return NextResponse.json(workspace);
@@ -32,6 +34,7 @@ export async function PATCH(
 ) {
   try {
     const { id } = await context.params;
+    requireUuidParam(id, "trip ID");
     const auth = await readAuthContext(request, id);
     const input = await parseJsonBody(request, updateTripSchema);
     const workspace = await updateTripSettings(id, input, auth);

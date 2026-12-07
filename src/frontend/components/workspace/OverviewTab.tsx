@@ -28,19 +28,15 @@ import {
   majorToMinor,
   minorToMajorString,
 } from "@/domain/currency";
+import {
+  formatDateTimeInputInZone,
+  zonedDateTimeInputToUtcIso,
+} from "@/domain/eligibility";
 import { evaluateTripPermissions } from "@/domain/permissions";
 import { apiClient, broadcastTripUpdate } from "@/frontend/lib/api-client";
 import { PermissionMatrixEditor } from "../PermissionMatrixEditor";
 import { CATEGORY_META } from "../TravelModeBadge";
 import { Badge, Button, Card, Input, Modal, Select } from "../ui/Primitives";
-
-function toLocalDateTimeInputValue(iso: string | null): string {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
 
 export function OverviewTab({
   workspace,
@@ -136,8 +132,8 @@ export function OverviewTab({
     setMemberUpi(m.upiId ?? "");
     setMemberRole(m.role);
     setMemberStatus(m.status);
-    setMemberJoinedAt(toLocalDateTimeInputValue(m.joinedAt));
-    setMemberLeftAt(toLocalDateTimeInputValue(m.leftAt));
+    setMemberJoinedAt(formatDateTimeInputInZone(m.joinedAt, trip.timezone));
+    setMemberLeftAt(formatDateTimeInputInZone(m.leftAt, trip.timezone));
     setMemberEntryStopId(m.entryStopId ?? "");
     setMemberExitStopId(m.exitStopId ?? "");
   }
@@ -146,14 +142,39 @@ export function OverviewTab({
     const stop = stops.find((s) => s.id === stopId);
     if (!stop) return;
     if (which === "entry" && stop.arrivalAt) {
-      setMemberJoinedAt(toLocalDateTimeInputValue(stop.arrivalAt));
+      setMemberJoinedAt(formatDateTimeInputInZone(stop.arrivalAt, trip.timezone));
       onNotify(`Synced join time to ${stop.name} arrival`);
     } else if (which === "exit" && (stop.departureAt || stop.arrivalAt)) {
       setMemberLeftAt(
-        toLocalDateTimeInputValue(stop.departureAt ?? stop.arrivalAt),
+        formatDateTimeInputInZone(
+          stop.departureAt ?? stop.arrivalAt,
+          trip.timezone,
+        ),
       );
       onNotify(`Synced exit time to ${stop.name} schedule`);
     }
+  }
+
+  function openSettingsModal() {
+    setTripName(trip.name);
+    setTripStart(trip.startDate);
+    setTripEnd(trip.endDate);
+    setTripBudget(
+      trip.budgetMinor
+        ? minorToMajorString(trip.budgetMinor, trip.baseCurrency)
+        : "",
+    );
+    const freshCatBudgets = {} as Record<ExpenseCategory, string>;
+    for (const c of EXPENSE_CATEGORIES) {
+      const found = workspace.categoryBudgets.find((b) => b.category === c);
+      freshCatBudgets[c] = found
+        ? minorToMajorString(found.limitMinor, trip.baseCurrency)
+        : "";
+    }
+    setCatBudgets(freshCatBudgets);
+    setPermissionPreset(trip.permissionPreset);
+    setPermissionsPolicy(trip.permissionsPolicy);
+    setSettingsOpen(true);
   }
 
   async function handleSaveMember(e: React.FormEvent) {
@@ -171,12 +192,15 @@ export function OverviewTab({
           payload.status = memberStatus;
         }
         if (memberJoinedAt) {
-          payload.joinedAt = new Date(memberJoinedAt).toISOString();
+          payload.joinedAt = zonedDateTimeInputToUtcIso(
+            memberJoinedAt,
+            trip.timezone,
+          );
         }
         payload.leftAt =
           (editingMember.isCreator ? "ACTIVE" : memberStatus) === "LEFT"
             ? memberLeftAt
-              ? new Date(memberLeftAt).toISOString()
+              ? zonedDateTimeInputToUtcIso(memberLeftAt, trip.timezone)
               : new Date().toISOString()
             : null;
         payload.entryStopId = memberEntryStopId || null;
@@ -395,11 +419,7 @@ export function OverviewTab({
               <Button
                 size="sm"
                 variant="secondary"
-                onClick={() => {
-                  setPermissionPreset(trip.permissionPreset);
-                  setPermissionsPolicy(trip.permissionsPolicy);
-                  setSettingsOpen(true);
-                }}
+                onClick={openSettingsModal}
               >
                 <Settings className="h-3.5 w-3.5" />
                 Trip Settings
@@ -570,7 +590,7 @@ export function OverviewTab({
             {activityLogs.length === 0 ? (
               <p className="text-xs text-[var(--text-muted)]">No activity logged yet.</p>
             ) : (
-              activityLogs.map((log) => (
+              activityLogs.slice(0, 100).map((log) => (
                 <div
                   key={log.id}
                   className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-3 py-2.5 text-xs"
@@ -729,7 +749,7 @@ export function OverviewTab({
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
-                    Joined Date &amp; Time
+                    Joined Date &amp; Time ({trip.timezone})
                   </label>
                   <Input
                     type="datetime-local"
@@ -740,7 +760,7 @@ export function OverviewTab({
                 {memberStatus === "LEFT" && (
                   <div>
                     <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
-                      Left Date &amp; Time
+                      Left Date &amp; Time ({trip.timezone})
                     </label>
                     <Input
                       type="datetime-local"

@@ -1,5 +1,9 @@
 import { NextResponse } from "next/server";
-import { handleApiError, readAuthContext } from "@/server/http/routeHandler";
+import {
+  handleApiError,
+  readAuthContext,
+  requireUuidParam,
+} from "@/server/http/routeHandler";
 import { buildExpensesCsv } from "@/server/services/settlementService";
 
 export const dynamic = "force-dynamic";
@@ -10,6 +14,7 @@ export async function GET(
 ) {
   try {
     const { id } = await context.params;
+    requireUuidParam(id, "trip ID");
     const auth = await readAuthContext(request, id);
     const { filename, csv } = await buildExpensesCsv(id, auth);
     return new NextResponse(csv, {

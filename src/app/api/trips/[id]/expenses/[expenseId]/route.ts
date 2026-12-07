@@ -4,6 +4,7 @@ import {
   handleApiError,
   parseJsonBody,
   readAuthContext,
+  requireUuidParam,
 } from "@/server/http/routeHandler";
 import {
   deleteExpense,
@@ -18,6 +19,8 @@ export async function PATCH(
 ) {
   try {
     const { id, expenseId } = await context.params;
+    requireUuidParam(id, "trip ID");
+    requireUuidParam(expenseId, "expense ID");
     const auth = await readAuthContext(request, id);
     const input = await parseJsonBody(request, updateExpenseSchema);
     const workspace = await updateExpense(id, expenseId, input, auth);
@@ -33,6 +36,8 @@ export async function DELETE(
 ) {
   try {
     const { id, expenseId } = await context.params;
+    requireUuidParam(id, "trip ID");
+    requireUuidParam(expenseId, "expense ID");
     const auth = await readAuthContext(request, id);
     const workspace = await deleteExpense(id, expenseId, auth);
     return NextResponse.json(workspace);

@@ -3,7 +3,10 @@ import {
   createExpenseSchema,
   createStopSchema,
   createTripSchema,
+  MAX_FX_RATE_MICROS,
+  MAX_MONEY_MINOR,
   recordSettlementSchema,
+  updateTripSchema,
 } from "../src/contracts/schemas";
 
 describe("API request Zod contracts", () => {
@@ -17,6 +20,88 @@ describe("API request Zod contracts", () => {
       creatorName: "Aman",
     });
     expect(res.success).toBe(false);
+  });
+
+  it("rejects invalid IANA timezones and accepts valid ones", () => {
+    for (const badTz of ["IST", "UTC+5:30", "Mars/Olympus"]) {
+      expect(
+        createTripSchema.safeParse({
+          name: "Bad TZ",
+          origin: "Delhi",
+          destination: "Jaipur",
+          startDate: "2026-12-05",
+          endDate: "2026-12-10",
+          timezone: badTz,
+          creatorName: "Aman",
+        }).success,
+      ).toBe(false);
+
+      expect(
+        updateTripSchema.safeParse({ timezone: badTz }).success,
+      ).toBe(false);
+    }
+
+    expect(
+      createTripSchema.safeParse({
+        name: "Valid TZ",
+        origin: "Delhi",
+        destination: "Jaipur",
+        startDate: "2026-12-05",
+        endDate: "2026-12-10",
+        timezone: "America/New_York",
+        creatorName: "Aman",
+      }).success,
+    ).toBe(true);
+  });
+
+  it("enforces PostgreSQL 32-bit safe upper bounds on money and FX rates", () => {
+    const tooLargeMoney = MAX_MONEY_MINOR + 1;
+    expect(
+      createTripSchema.safeParse({
+        name: "Huge Budget",
+        origin: "Delhi",
+        destination: "Jaipur",
+        startDate: "2026-12-05",
+        endDate: "2026-12-10",
+        budgetMinor: tooLargeMoney,
+        creatorName: "Aman",
+      }).success,
+    ).toBe(false);
+
+    expect(
+      createExpenseSchema.safeParse({
+        title: "Chai",
+        category: "FOOD",
+        originalAmountMinor: tooLargeMoney,
+        originalCurrency: "INR",
+        incurredAt: "2026-12-07T10:00:00.000Z",
+        paidByMemberId: "11111111-1111-4111-8111-111111111111",
+        splitType: "EQUAL",
+        participants: [{ memberId: "11111111-1111-4111-8111-111111111111" }],
+      }).success,
+    ).toBe(false);
+
+    expect(
+      createExpenseSchema.safeParse({
+        title: "Chai",
+        category: "FOOD",
+        originalAmountMinor: 1000,
+        originalCurrency: "USD",
+        fxRateMicros: MAX_FX_RATE_MICROS + 1,
+        incurredAt: "2026-12-07T10:00:00.000Z",
+        paidByMemberId: "11111111-1111-4111-8111-111111111111",
+        splitType: "EQUAL",
+        participants: [{ memberId: "11111111-1111-4111-8111-111111111111" }],
+      }).success,
+    ).toBe(false);
+
+    expect(
+      recordSettlementSchema.safeParse({
+        fromMemberId: "11111111-1111-4111-8111-111111111111",
+        toMemberId: "22222222-2222-4222-8222-222222222222",
+        amountMinor: tooLargeMoney,
+      }).success,
+    ).toBe(false);
   });
 
   it("rejects zero or negative expense amounts and empty participant lists", () => {

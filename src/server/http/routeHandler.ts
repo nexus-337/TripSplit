@@ -1,13 +1,21 @@
 import { NextResponse } from "next/server";
 import { ZodError } from "zod";
+import { isValidUuid } from "@/contracts/schemas";
 import {
   buildCookieOptions,
   getDemoActorCookieMap,
   getOrCreateSessionUserId,
   getSessionUserId,
 } from "@/server/auth/session";
-import { isAppError } from "@/server/services/errors";
+import { AppError, isAppError } from "@/server/services/errors";
 import type { AuthContext } from "@/server/services/helpers";
+
+export function requireUuidParam(value: string, label = "ID"): string {
+  if (!isValidUuid(value)) {
+    throw new AppError(400, "INVALID_ID", `Invalid ${label} format`);
+  }
+  return value;
+}
 
 export async function readAuthContext(
   request: Request,
@@ -15,10 +23,13 @@ export async function readAuthContext(
 ): Promise<AuthContext> {
   const sessionUserId = await getSessionUserId();
   const headerDemoId = request.headers.get("x-demo-member-id");
-  let demoActorMemberId: string | null = headerDemoId;
-  if (!demoActorMemberId && tripId) {
+  let demoActorMemberId: string | null = isValidUuid(headerDemoId)
+    ? headerDemoId
+    : null;
+  if (!demoActorMemberId && tripId && isValidUuid(tripId)) {
     const map = await getDemoActorCookieMap();
-    demoActorMemberId = map[tripId] ?? null;
+    const cookieVal = map[tripId];
+    demoActorMemberId = isValidUuid(cookieVal) ? cookieVal : null;
   }
   return { sessionUserId, demoActorMemberId };
 }
@@ -29,10 +40,13 @@ export async function ensureAuthContext(request: Request, tripId?: string): Prom
 }> {
   const { sessionUserId, cookieToSet } = await getOrCreateSessionUserId();
   const headerDemoId = request.headers.get("x-demo-member-id");
-  let demoActorMemberId: string | null = headerDemoId;
-  if (!demoActorMemberId && tripId) {
+  let demoActorMemberId: string | null = isValidUuid(headerDemoId)
+    ? headerDemoId
+    : null;
+  if (!demoActorMemberId && tripId && isValidUuid(tripId)) {
     const map = await getDemoActorCookieMap();
-    demoActorMemberId = map[tripId] ?? null;
+    const cookieVal = map[tripId];
+    demoActorMemberId = isValidUuid(cookieVal) ? cookieVal : null;
   }
   return {
     auth: { sessionUserId, demoActorMemberId },
@@ -98,6 +112,21 @@ export function handleApiError(err: unknown): NextResponse {
         },
       },
       { status: err.status },
+    );
+  }
+
+  const pgCode =
+    (err as { code?: string; cause?: { code?: string } })?.code ??
+    (err as { cause?: { code?: string } })?.cause?.code;
+  if (pgCode === "22P02") {
+    return NextResponse.json(
+      {
+        error: {
+          code: "INVALID_INPUT",
+          message: "Invalid identifier or parameter format.",
+        },
+      },
+      { status: 400 },
     );
   }
 

@@ -4,6 +4,7 @@ import {
   handleApiError,
   parseJsonBody,
   readAuthContext,
+  requireUuidParam,
 } from "@/server/http/routeHandler";
 import { deleteStop, updateStop } from "@/server/services/routeService";
 
@@ -15,6 +16,8 @@ export async function PATCH(
 ) {
   try {
     const { id, stopId } = await context.params;
+    requireUuidParam(id, "trip ID");
+    requireUuidParam(stopId, "stop ID");
     const auth = await readAuthContext(request, id);
     const input = await parseJsonBody(request, updateStopSchema);
     const workspace = await updateStop(id, stopId, input, auth);
@@ -30,6 +33,8 @@ export async function DELETE(
 ) {
   try {
     const { id, stopId } = await context.params;
+    requireUuidParam(id, "trip ID");
+    requireUuidParam(stopId, "stop ID");
     const auth = await readAuthContext(request, id);
     const input = await parseJsonBody(request, deleteStopSchema);
     const workspace = await deleteStop(id, stopId, input, auth);

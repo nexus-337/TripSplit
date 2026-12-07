@@ -9,17 +9,22 @@ import {
 import {
   evaluateGroupEligibility,
   evaluateMemberEligibility,
+  formatDateTimeInputInZone,
   formatLocalDateInZone,
   getTripDayNumber,
+  zonedDateTimeInputToUtcIso,
 } from "../src/domain/eligibility";
 import {
   computeDirectPairwiseBalances,
   computeExpenseSplits,
   computeMemberBalances,
+  computeSimplifiedPersonalSummary,
   computeTripAnalytics,
   simplifyDebts,
 } from "../src/domain/finance";
 import {
+  computeCurrentTripStage,
+  findNearestStop,
   planRouteReorder,
   planStopDeletion,
   planStopInsertion,
@@ -72,6 +77,15 @@ describe("currency domain", () => {
 
   it("formats negative currencies cleanly", () => {
     expect(formatCurrency(-290_000, "INR")).toContain("-");
+  });
+
+  it("parses leading-dot, trailing-dot, scientific notation, and -0.00 safely", () => {
+    expect(majorToMinor(".50", "INR")).toBe(50);
+    expect(majorToMinor("5.", "INR")).toBe(500);
+    expect(majorToMinor(1e-2, "INR")).toBe(1);
+    expect(majorToMinor("1e5", "JPY")).toBe(100_000);
+    expect(Object.is(majorToMinor("-0.00", "INR"), 0)).toBe(true);
+    expect(() => majorToMinor(".", "INR")).toThrow();
   });
 });
 
@@ -157,6 +171,20 @@ describe("eligibility domain (timezone & same-day precision)", () => {
       ["riya", false],
       ["neha", true],
     ]);
+  });
+
+  it("round-trips datetime-local inputs in trip timezone regardless of host timezone", () => {
+    const utcIso = zonedDateTimeInputToUtcIso("2026-12-07T14:30", "Asia/Kolkata");
+    expect(utcIso).toBe("2026-12-07T09:00:00.000Z");
+    expect(formatDateTimeInputInZone(utcIso, "Asia/Kolkata")).toBe(
+      "2026-12-07T14:30",
+    );
+
+    const nyIso = zonedDateTimeInputToUtcIso("2026-07-15T10:15", "America/New_York");
+    expect(nyIso).toBe("2026-07-15T14:15:00.000Z");
+    expect(formatDateTimeInputInZone(nyIso, "America/New_York")).toBe(
+      "2026-07-15T10:15",
+    );
   });
 });
 
@@ -571,6 +599,132 @@ describe("finance & debt simplification domain", () => {
     expect(riyaAfterPartial.totalToReceiveMinor).toBe(50_000);
     expect(riyaAfterPartial.overallNetMinor).toBe(-70_000);
   });
+
+  it("avoids 32-bit signed overflow in simplifyDebts subsetSum DP", () => {
+    // 2_000_000_000 + 2_000_000_000 = 4_000_000_000 > Int32 max (2_147_483_647)
+    // A false wrap to 0 (e.g. 2^32 = 4_294_967_296) would corrupt the partition.
+    const transfers = simplifyDebts([
+      { memberId: "A", netBalanceMinor: 2_000_000_000 },
+      { memberId: "B", netBalanceMinor: 2_000_000_000 },
+      { memberId: "C", netBalanceMinor: 294_967_296 },
+      { memberId: "D", netBalanceMinor: -1_500_000_000 },
+      { memberId: "E", netBalanceMinor: -1_500_000_000 },
+      { memberId: "F", netBalanceMinor: -1_294_967_296 },
+    ]);
+    const netAfter = new Map<string, number>([
+      ["A", 2_000_000_000],
+      ["B", 2_000_000_000],
+      ["C", 294_967_296],
+      ["D", -1_500_000_000],
+      ["E", -1_500_000_000],
+      ["F", -1_294_967_296],
+    ]);
+    for (const tx of transfers) {
+      netAfter.set(tx.fromMemberId, (netAfter.get(tx.fromMemberId) ?? 0) + tx.amountMinor);
+      netAfter.set(tx.toMemberId, (netAfter.get(tx.toMemberId) ?? 0) - tx.amountMinor);
+    }
+    for (const v of netAfter.values()) {
+      expect(v).toBe(0);
+    }
+  });
+
+  it("shows zero pending payouts in computeSimplifiedPersonalSummary after simplified transitive settlement", () => {
+    const members: TripMemberDTO[] = ["alice", "bob", "charlie"].map((id) => ({
+      id,
+      tripId: "t1",
+      displayName: id,
+      email: null,
+      upiId: null,
+      avatarColor: "#22d3ee",
+      role: "MEMBER",
+      isCreator: id === "alice",
+      status: "ACTIVE",
+      joinedAt: "2026-12-01T00:00:00.000Z",
+      leftAt: null,
+      entryStopId: null,
+      exitStopId: null,
+    }));
+
+    const expenses: ExpenseDTO[] = [
+      {
+        id: "e1",
+        tripId: "t1",
+        title: "Bob paid for Alice",
+        category: "FOOD",
+        amountMinor: 10_000,
+        originalAmountMinor: 10_000,
+        originalCurrency: "INR",
+        fxRateMicros: 1_000_000,
+        incurredAt: "2026-12-01T10:00:00.000Z",
+        incurredPrecision: "TIMESTAMP",
+        isAdvanceFixed: false,
+        paidByMemberId: "bob",
+        splitType: "EXACT",
+        stopId: null,
+        notes: null,
+        version: 1,
+        createdByMemberId: "bob",
+        createdAt: "2026-12-01T10:00:00.000Z",
+        splits: [
+          { id: "s1", expenseId: "e1", memberId: "alice", shareAmountMinor: 10_000, rawWeightOrBps: null, isAdminOverride: false },
+        ],
+      },
+      {
+        id: "e2",
+        tripId: "t1",
+        title: "Charlie paid for Bob",
+        category: "FOOD",
+        amountMinor: 10_000,
+        originalAmountMinor: 10_000,
+        originalCurrency: "INR",
+        fxRateMicros: 1_000_000,
+        incurredAt: "2026-12-01T11:00:00.000Z",
+        incurredPrecision: "TIMESTAMP",
+        isAdvanceFixed: false,
+        paidByMemberId: "charlie",
+        splitType: "EXACT",
+        stopId: null,
+        notes: null,
+        version: 1,
+        createdByMemberId: "charlie",
+        createdAt: "2026-12-01T11:00:00.000Z",
+        splits: [
+          { id: "s2", expenseId: "e2", memberId: "bob", shareAmountMinor: 10_000, rawWeightOrBps: null, isAdminOverride: false },
+        ],
+      },
+    ];
+
+    // Simplified plan requires Alice -> Charlie 10_000; once recorded:
+    const settlementPayments: SettlementPaymentDTO[] = [
+      {
+        id: "p1",
+        tripId: "t1",
+        fromMemberId: "alice",
+        toMemberId: "charlie",
+        amountMinor: 10_000,
+        paidAt: "2026-12-02T10:00:00.000Z",
+        recordedByMemberId: "alice",
+        note: null,
+        voidedAt: null,
+      },
+    ];
+
+    const balances = computeMemberBalances({ members, expenses, settlementPayments });
+    const suggested = simplifyDebts(
+      balances.map((b) => ({ memberId: b.memberId, netBalanceMinor: b.netBalanceMinor })),
+    );
+    expect(suggested).toEqual([]);
+
+    const aliceSimplified = computeSimplifiedPersonalSummary({
+      forMemberId: "alice",
+      balances,
+      suggestedSettlements: suggested,
+    });
+    expect(aliceSimplified.overallNetMinor).toBe(0);
+    expect(aliceSimplified.totalToGiveMinor).toBe(0);
+    expect(aliceSimplified.totalToReceiveMinor).toBe(0);
+    expect(aliceSimplified.toGiveTransfers).toEqual([]);
+  });
 });
 
 describe("route planning domain", () => {
@@ -648,5 +802,111 @@ describe("route planning domain", () => {
     expect(res.orderedStops[0]).toEqual({ id: "jaipur", orderIndex: 0, stopRole: "ORIGIN", legPhase: "OUTBOUND" });
     expect(res.orderedStops[3]).toEqual({ id: "udaipur", orderIndex: 3, stopRole: "DESTINATION", legPhase: "OUTBOUND" });
     expect(res.legs[2].travelMode).toBe("BUS");
+  });
+
+  it("reports At Stop for final destination with arrivalAt and null departure/duration, and handles antipodal haversine without NaN", () => {
+    const stage = computeCurrentTripStage({
+      trip: {
+        status: "ACTIVE",
+        startDate: "2026-12-01",
+        endDate: "2026-12-06",
+        timezone: "Asia/Kolkata",
+      },
+      stops: [
+        {
+          id: "s1",
+          tripId: "t1",
+          name: "Delhi",
+          stopRole: "ORIGIN",
+          legPhase: "OUTBOUND",
+          orderIndex: 0,
+          arrivalAt: null,
+          departureAt: "2026-12-01T06:00:00+05:30",
+          durationMinutes: null,
+          notes: null,
+          lat: 0,
+          lng: 0,
+          version: 1,
+          stopSpendMinor: 0,
+        },
+        {
+          id: "s2",
+          tripId: "t1",
+          name: "Udaipur",
+          stopRole: "DESTINATION",
+          legPhase: "OUTBOUND",
+          orderIndex: 1,
+          arrivalAt: "2026-12-05T14:00:00+05:30",
+          departureAt: null,
+          durationMinutes: null,
+          notes: null,
+          lat: 0,
+          lng: 180,
+          version: 1,
+          stopSpendMinor: 0,
+        },
+      ],
+      legs: [],
+      now: new Date("2026-12-05T18:00:00+05:30"),
+    });
+    expect(stage.statusLabel).toBe("At Stop");
+    expect(stage.headline).toContain("Udaipur");
+
+    const endedStage = computeCurrentTripStage({
+      trip: {
+        status: "ACTIVE",
+        startDate: "2026-12-01",
+        endDate: "2026-12-06",
+        timezone: "Asia/Kolkata",
+      },
+      stops: [
+        {
+          id: "s2",
+          tripId: "t1",
+          name: "Udaipur",
+          stopRole: "DESTINATION",
+          legPhase: "OUTBOUND",
+          orderIndex: 0,
+          arrivalAt: "2026-12-05T14:00:00+05:30",
+          departureAt: null,
+          durationMinutes: null,
+          notes: null,
+          lat: 0,
+          lng: 180,
+          version: 1,
+          stopSpendMinor: 0,
+        },
+      ],
+      legs: [],
+      now: new Date("2026-12-07T18:00:00+05:30"),
+    });
+    expect(endedStage.statusLabel).toBe("Schedule Ended");
+
+    // Antipodal point (0, 0) vs (0, 180) must never produce NaN distance
+    const nearest = findNearestStop({
+      lat: 0,
+      lng: 0,
+      stops: [
+        {
+          id: "antipode",
+          tripId: "t1",
+          name: "Antipode",
+          stopRole: "DESTINATION",
+          legPhase: "OUTBOUND",
+          orderIndex: 0,
+          arrivalAt: null,
+          departureAt: null,
+          durationMinutes: null,
+          notes: null,
+          lat: 0,
+          lng: 180,
+          version: 1,
+          stopSpendMinor: 0,
+        },
+      ],
+      tripStartDate: "2026-12-01",
+      tripEndDate: "2026-12-06",
+    });
+    expect(nearest).toBeNull();
   });
 });

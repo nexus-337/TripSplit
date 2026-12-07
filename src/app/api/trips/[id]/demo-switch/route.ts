@@ -4,8 +4,13 @@ import {
   buildCookieOptions,
   DEMO_ACTOR_COOKIE_NAME,
   getDemoActorCookieMap,
+  upsertBoundedDemoActorMap,
 } from "@/server/auth/session";
-import { handleApiError, parseJsonBody } from "@/server/http/routeHandler";
+import {
+  handleApiError,
+  parseJsonBody,
+  requireUuidParam,
+} from "@/server/http/routeHandler";
 import { verifyDemoSwitchMember } from "@/server/services/tripService";
 
 export const dynamic = "force-dynamic";
@@ -16,10 +21,11 @@ export async function POST(
 ) {
   try {
     const { id } = await context.params;
+    requireUuidParam(id, "trip ID");
     const { memberId } = await parseJsonBody(request, demoSwitchSchema);
     const member = await verifyDemoSwitchMember(id, memberId);
     const existingMap = await getDemoActorCookieMap();
-    const updatedMap = { ...existingMap, [id]: member.id };
+    const updatedMap = upsertBoundedDemoActorMap(existingMap, id, member.id);
 
     const res = NextResponse.json({ member });
     res.cookies.set(

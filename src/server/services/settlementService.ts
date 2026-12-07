@@ -1,5 +1,5 @@
-import { and, eq } from "drizzle-orm";
-import type { RecordSettlementInput } from "@/contracts/schemas";
+import { and, eq, isNull } from "drizzle-orm";
+import { isValidUuid, type RecordSettlementInput } from "@/contracts/schemas";
 import type { AnalyticsDTO, TripWorkspaceDTO } from "@/contracts/types";
 import { formatCurrency, minorToMajorString } from "@/domain/currency";
 import { computeTripAnalytics } from "@/domain/finance";
@@ -40,6 +40,7 @@ export async function recordSettlementPayment(
       tx,
       tripId,
       auth,
+      { forUpdate: true },
     );
 
     if (
@@ -97,7 +98,12 @@ export async function recordSettlementPayment(
         note: input.note ?? null,
         idempotencyKey: input.idempotencyKey ?? null,
       })
+      .onConflictDoNothing()
       .returning();
+
+    if (!created) {
+      return;
+    }
 
     await bumpTripVersions(tx, tripId);
     await recordActivity(tx, {
@@ -128,6 +134,9 @@ export async function voidSettlementPayment(
   paymentId: string,
   auth: AuthContext,
 ): Promise<TripWorkspaceDTO> {
+  if (!isValidUuid(paymentId)) {
+    throw new AppError(400, "INVALID_ID", "Invalid payment ID format");
+  }
   const db = getDb();
 
   await db.transaction(async (tx) => {
@@ -135,6 +144,7 @@ export async function voidSettlementPayment(
       tx,
       tripId,
       auth,
+      { forUpdate: true },
     );
 
     const [payment] = await tx
@@ -180,10 +190,19 @@ export async function voidSettlementPayment(
     const toName =
       members.find((m) => m.id === payment.toMemberId)?.displayName ?? "Member";
 
-    await tx
+    const voided = await tx
       .update(schema.settlementPayments)
       .set({ voidedAt: new Date() })
-      .where(eq(schema.settlementPayments.id, paymentId));
+      .where(
+        and(
+          eq(schema.settlementPayments.id, paymentId),
+          eq(schema.settlementPayments.tripId, tripId),
+          isNull(schema.settlementPayments.voidedAt),
+        ),
+      )
+      .returning({ id: schema.settlementPayments.id });
+
+    if (voided.length === 0) return;
 
     await bumpTripVersions(tx, tripId);
     await recordActivity(tx, {
@@ -209,11 +228,12 @@ export async function voidSettlementPayment(
   return loadTripWorkspaceDTO(tripId, auth);
 }
 
-function escapeCsvCell(value: string): string {
-  if (/[",\n\r]/.test(value)) {
-    return `"${value.replace(/"/g, '""')}"`;
+export function escapeCsvCell(value: string): string {
+  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+  if (/[",\n\r]/.test(safe)) {
+    return `"${safe.replace(/"/g, '""')}"`;
   }
-  return value;
+  return safe;
 }
 
 export async function buildExpensesCsv(

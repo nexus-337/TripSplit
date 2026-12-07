@@ -18,6 +18,7 @@ import {
   YAxis,
 } from "recharts";
 import {
+  AlertTriangle,
   ArrowDownLeft,
   ArrowRight,
   ArrowUpRight,
@@ -47,6 +48,7 @@ import {
 } from "@/domain/currency";
 import {
   computeDirectPairwiseBalances,
+  computeSimplifiedPersonalSummary,
   computeTripAnalytics,
 } from "@/domain/finance";
 import { evaluateTripPermissions } from "@/domain/permissions";
@@ -120,7 +122,7 @@ export function AnalyticsSettlementTab({
     [trip, members, stops, expenses, settlementPayments, categoryBudgets],
   );
 
-  const personalSummary = useMemo(() => {
+  const directSummary = useMemo(() => {
     if (!currentMember) return null;
     return computeDirectPairwiseBalances({
       forMemberId: currentMember.id,
@@ -130,19 +132,25 @@ export function AnalyticsSettlementTab({
     });
   }, [currentMember, members, expenses, settlementPayments]);
 
-  const outgoingSuggested = useMemo(() => {
-    if (!currentMember) return [];
-    return analytics.suggestedSettlements.filter(
-      (tx) => tx.fromMemberId === currentMember.id,
-    );
-  }, [analytics.suggestedSettlements, currentMember]);
+  const personalSummary = useMemo(() => {
+    if (!currentMember) return null;
+    return computeSimplifiedPersonalSummary({
+      forMemberId: currentMember.id,
+      balances: workspace.balances,
+      suggestedSettlements: analytics.suggestedSettlements,
+    });
+  }, [currentMember, workspace.balances, analytics.suggestedSettlements]);
 
-  const incomingSuggested = useMemo(() => {
-    if (!currentMember) return [];
-    return analytics.suggestedSettlements.filter(
-      (tx) => tx.toMemberId === currentMember.id,
-    );
-  }, [analytics.suggestedSettlements, currentMember]);
+  const outgoingSuggested = personalSummary?.toGiveTransfers ?? [];
+  const incomingSuggested = personalSummary?.toReceiveTransfers ?? [];
+
+  const hasTransitiveOffsets = Boolean(
+    directSummary &&
+      personalSummary &&
+      (directSummary.totalToGiveMinor > personalSummary.totalToGiveMinor ||
+        (directSummary.overallNetMinor >= 0 &&
+          directSummary.toGiveTransfers.length > 0)),
+  );
 
   const memberMap = useMemo(
     () => new Map(members.map((m) => [m.id, m])),
@@ -153,10 +161,10 @@ export function AnalyticsSettlementTab({
   const [voidingId, setVoidingId] = useState<string | null>(null);
   const [copiedSummary, setCopiedSummary] = useState(false);
 
-  // Settle Up modal state
+  // Settle Up modal state (default to simplified plan to avoid phantom pairwise double-payments)
   const [settleModalOpen, setSettleModalOpen] = useState(false);
   const [settlePlanMode, setSettlePlanMode] = useState<"DIRECT" | "SIMPLIFIED">(
-    "DIRECT",
+    "SIMPLIFIED",
   );
   const [copiedUpiMemberId, setCopiedUpiMemberId] = useState<string | null>(null);
   const [customUpiByMember, setCustomUpiByMember] = useState<
@@ -234,7 +242,7 @@ export function AnalyticsSettlementTab({
         toMemberId: tx.toMemberId,
         amountMinor: tx.amountMinor,
         note: "Settled via TripSplit",
-        idempotencyKey: `${key}-${Date.now()}`,
+        idempotencyKey: `v${trip.eventVersion}-${key}`,
       });
       broadcastTripUpdate(trip.id, next.trip.eventVersion);
       onWorkspaceUpdated(next);
@@ -789,7 +797,7 @@ export function AnalyticsSettlementTab({
                 </Badge>
               </div>
               <p className="mt-1 text-xs text-[var(--text-muted)]">
-                Direct pairwise net across all shared expenses and recorded settlements involving you.
+                Minimized net settlement summary across all shared expenses and recorded payments involving you.
               </p>
             </div>
 
@@ -801,12 +809,7 @@ export function AnalyticsSettlementTab({
                     : "secondary"
                 }
                 onClick={() => {
-                  setSettlePlanMode(
-                    personalSummary.toGiveTransfers.length > 0 ||
-                      outgoingSuggested.length === 0
-                      ? "DIRECT"
-                      : "SIMPLIFIED",
-                  );
+                  setSettlePlanMode("SIMPLIFIED");
                   setInlineQrKey(null);
                   setInlineQrUrl(null);
                   setSettleModalOpen(true);
@@ -1480,25 +1483,11 @@ export function AnalyticsSettlementTab({
         }
         maxWidth="max-w-xl"
       >
-        {currentMember && personalSummary && (
+        {currentMember && personalSummary && directSummary && (
           <div className="space-y-4">
             {/* Mode Switcher */}
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5">
               <div className="flex gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSettlePlanMode("DIRECT");
-                    setInlineQrKey(null);
-                  }}
-                  className={`rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer transition-colors ${
-                    settlePlanMode === "DIRECT"
-                      ? "bg-cyan-500 text-slate-950 font-semibold"
-                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                  }`}
-                >
-                  Net Per Person ({personalSummary.toGiveTransfers.length})
-                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -1513,9 +1502,33 @@ export function AnalyticsSettlementTab({
                 >
                   Minimized Transfers ({outgoingSuggested.length})
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSettlePlanMode("DIRECT");
+                    setInlineQrKey(null);
+                  }}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer transition-colors ${
+                    settlePlanMode === "DIRECT"
+                      ? "bg-cyan-500 text-slate-950 font-semibold"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  Net Per Person ({directSummary.toGiveTransfers.length})
+                </button>
               </div>
               <div className="text-xs text-[var(--text-muted)] px-1">
                 {settlePlanMode === "DIRECT" ? (
+                  <span>
+                    Direct total:{" "}
+                    <strong className="font-mono-num text-rose-400">
+                      {formatCurrency(
+                        directSummary.totalToGiveMinor,
+                        trip.baseCurrency,
+                      )}
+                    </strong>
+                  </span>
+                ) : (
                   <span>
                     Total to give:{" "}
                     <strong className="font-mono-num text-rose-400">
@@ -1525,16 +1538,50 @@ export function AnalyticsSettlementTab({
                       )}
                     </strong>
                   </span>
-                ) : (
-                  <span>Simplified group payouts</span>
                 )}
               </div>
             </div>
 
+            {settlePlanMode === "DIRECT" && hasTransitiveOffsets && (
+              <div className="flex items-start gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                <div>
+                  {personalSummary.overallNetMinor >= 0 ? (
+                    <span>
+                      You are already{" "}
+                      <strong>
+                        {personalSummary.overallNetMinor === 0
+                          ? "completely settled up"
+                          : `net owed +${formatCurrency(personalSummary.overallNetMinor, trip.baseCurrency)}`}
+                      </strong>{" "}
+                      in the group plan due to transitive/simplified settlements.
+                      Direct pairwise payouts are disabled so you don&apos;t double-pay.
+                    </span>
+                  ) : (
+                    <span>
+                      Transitive group debts exist: your true net amount to pay is{" "}
+                      <strong>
+                        {formatCurrency(
+                          Math.abs(personalSummary.overallNetMinor),
+                          trip.baseCurrency,
+                        )}
+                      </strong>{" "}
+                      (see <strong>Minimized Transfers</strong>) rather than{" "}
+                      {formatCurrency(
+                        directSummary.totalToGiveMinor,
+                        trip.baseCurrency,
+                      )}
+                      .
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+
             {(() => {
               const activeTransfers =
                 settlePlanMode === "DIRECT"
-                  ? personalSummary.toGiveTransfers
+                  ? directSummary.toGiveTransfers
                   : outgoingSuggested;
 
               if (activeTransfers.length === 0) {
@@ -1567,7 +1614,11 @@ export function AnalyticsSettlementTab({
                     const canSaveRecipientUpi =
                       perms.canManageMembers ||
                       currentMember.id === tx.toMemberId;
-                    const canPay = perms.canRecordSettlement(tx);
+                    const blockedDirectSettled =
+                      settlePlanMode === "DIRECT" &&
+                      personalSummary.overallNetMinor >= 0;
+                    const canPay =
+                      perms.canRecordSettlement(tx) && !blockedDirectSettled;
                     const isQrOpen = inlineQrKey === key;
 
                     return (
@@ -1692,7 +1743,7 @@ export function AnalyticsSettlementTab({
                               )}
                             </div>
 
-                            {canPay && (
+                            {canPay ? (
                               <Button
                                 size="sm"
                                 variant="emerald"
@@ -1708,7 +1759,9 @@ export function AnalyticsSettlementTab({
                                   ? "Recording..."
                                   : "Mark Paid"}
                               </Button>
-                            )}
+                            ) : blockedDirectSettled ? (
+                              <Badge tone="neutral">Settled via group plan</Badge>
+                            ) : null}
                           </div>
 
                           {isQrOpen && inlineQrUrl && effectiveUpi.trim() && (

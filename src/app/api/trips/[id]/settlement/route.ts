@@ -4,6 +4,7 @@ import {
   handleApiError,
   parseJsonBody,
   readAuthContext,
+  requireUuidParam,
 } from "@/server/http/routeHandler";
 import { recordSettlementPayment } from "@/server/services/settlementService";
 
@@ -15,6 +16,7 @@ export async function POST(
 ) {
   try {
     const { id } = await context.params;
+    requireUuidParam(id, "trip ID");
     const auth = await readAuthContext(request, id);
     const input = await parseJsonBody(request, recordSettlementSchema);
     const workspace = await recordSettlementPayment(id, input, auth);

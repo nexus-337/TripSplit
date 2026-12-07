@@ -123,49 +123,72 @@ export function TripWorkspaceShell({ tripId }: { tripId: string }) {
 
     let timer: ReturnType<typeof setTimeout> | null = null;
     let cancelled = false;
+    let generation = 0;
+    let syncInFlight = false;
 
-    const scheduleNext = () => {
-      if (cancelled) return;
-      if (document.visibilityState === "hidden") return;
-      const idleMs = Date.now() - lastActivityAtRef.current;
-      const delay = idleMs > 60_000 ? 15_000 : 5_000;
-      timer = setTimeout(async () => {
-        if (cancelled || document.visibilityState === "hidden") return;
-        try {
-          const sync = await apiClient.syncCheck(tripId, eventVersionRef.current);
-          if (sync.changed) {
-            await fetchWorkspace({ silent: true });
-          }
-        } catch {
-          // Ignore transient network poll failures
-        }
-        scheduleNext();
-      }, delay);
-    };
-
-    const handleVisibilityOrFocus = () => {
-      if (document.visibilityState === "visible") {
-        apiClient
-          .syncCheck(tripId, eventVersionRef.current)
-          .then((sync) => {
-            if (sync.changed) fetchWorkspace({ silent: true });
-          })
-          .catch(() => {});
-        if (timer) clearTimeout(timer);
-        scheduleNext();
-      } else if (timer) {
+    const clearTimer = () => {
+      if (timer) {
         clearTimeout(timer);
         timer = null;
       }
     };
 
+    const runSync = async () => {
+      if (cancelled || syncInFlight) return;
+      syncInFlight = true;
+      try {
+        const sync = await apiClient.syncCheck(tripId, eventVersionRef.current);
+        if (!cancelled && sync.changed) {
+          await fetchWorkspace({ silent: true });
+        }
+      } catch {
+        // Ignore transient network poll failures
+      } finally {
+        syncInFlight = false;
+      }
+    };
+
+    const scheduleNext = (expectedGen: number) => {
+      if (cancelled || expectedGen !== generation) return;
+      if (document.visibilityState === "hidden") return;
+      clearTimer();
+      const idleMs = Date.now() - lastActivityAtRef.current;
+      const delay = idleMs > 60_000 ? 15_000 : 5_000;
+      timer = setTimeout(async () => {
+        timer = null;
+        if (
+          cancelled ||
+          expectedGen !== generation ||
+          document.visibilityState === "hidden"
+        ) {
+          return;
+        }
+        await runSync();
+        scheduleNext(expectedGen);
+      }, delay);
+    };
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === "visible") {
+        generation += 1;
+        const myGen = generation;
+        clearTimer();
+        void runSync();
+        scheduleNext(myGen);
+      } else {
+        generation += 1;
+        clearTimer();
+      }
+    };
+
     document.addEventListener("visibilitychange", handleVisibilityOrFocus);
     window.addEventListener("focus", handleVisibilityOrFocus);
-    scheduleNext();
+    scheduleNext(generation);
 
     return () => {
       cancelled = true;
-      if (timer) clearTimeout(timer);
+      generation += 1;
+      clearTimer();
       document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
       window.removeEventListener("focus", handleVisibilityOrFocus);
       channel?.close();

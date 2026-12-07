@@ -27,9 +27,8 @@ export function getDb(): TripSplitDb {
     schema,
   });
 
-  if (process.env.NODE_ENV !== "production") {
-    globalThis.__tripsplitDb = db;
-  }
+  // Cache singleton unconditionally in both production and development to avoid leaking WebSocket pools
+  globalThis.__tripsplitDb = db;
 
   return db;
 }

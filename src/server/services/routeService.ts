@@ -1,12 +1,13 @@
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
-import type {
-  ConvertTripTypeInput,
-  CreateStopInput,
-  ReorderRouteInput,
-  UpdateLegInput,
-  UpdateStopInput,
-  UpsertLegVariantInput,
-  DeleteStopInput,
+import { and, asc, eq, inArray, notInArray, sql } from "drizzle-orm";
+import {
+  isValidUuid,
+  type ConvertTripTypeInput,
+  type CreateStopInput,
+  type ReorderRouteInput,
+  type UpdateLegInput,
+  type UpdateStopInput,
+  type UpsertLegVariantInput,
+  type DeleteStopInput,
 } from "@/contracts/schemas";
 import type {
   LegPhase,
@@ -24,6 +25,7 @@ import {
   type RouteLegPlan,
 } from "@/domain/route";
 import { getDb, schema } from "@/server/db";
+import { enforceRateLimit } from "@/server/http/rateLimit";
 import { generateStopGuideWithFallback } from "./aiService";
 import { AppError } from "./errors";
 import { geocodeStopName } from "./geocodeService";
@@ -163,12 +165,66 @@ async function assertMembersEntryExitOrderValid(
   }
 }
 
+async function syncTripOriginAndDestination(
+  tx: DbOrTx,
+  tripId: string,
+): Promise<void> {
+  const stops = await tx
+    .select({
+      name: schema.routeStops.name,
+      stopRole: schema.routeStops.stopRole,
+      legPhase: schema.routeStops.legPhase,
+      orderIndex: schema.routeStops.orderIndex,
+    })
+    .from(schema.routeStops)
+    .where(eq(schema.routeStops.tripId, tripId))
+    .orderBy(asc(schema.routeStops.orderIndex));
+
+  if (stops.length === 0) return;
+
+  const originStop = stops.find((s) => s.stopRole === "ORIGIN") ?? stops[0];
+  const destStop =
+    stops.find((s) => s.stopRole === "DESTINATION") ??
+    stops.filter((s) => s.legPhase === "OUTBOUND").at(-1) ??
+    stops.at(-1);
+
+  if (!originStop || !destStop) return;
+
+  await tx
+    .update(schema.trips)
+    .set({
+      origin: originStop.name,
+      destination: destStop.name,
+    })
+    .where(eq(schema.trips.id, tripId));
+}
+
 export async function addOrInsertStop(
   tripId: string,
   input: CreateStopInput,
   auth: AuthContext,
 ): Promise<TripWorkspaceDTO> {
   const db = getDb();
+
+  // Pre-flight auth & permission check before external geocoding/cache writes
+  const preflight = await requireTripAndMember(db, tripId, auth, {
+    requireActiveTrip: true,
+  });
+  if (!preflight.permissions.canAddEditRoute) {
+    throw new AppError(
+      403,
+      "FORBIDDEN",
+      "Your trip permission policy restricts adding or editing stops to Trip Admins.",
+    );
+  }
+  if (preflight.trip.routeVersion !== input.expectedRouteVersion) {
+    throw new AppError(
+      409,
+      "ROUTE_CONFLICT",
+      "The route changed while you were editing. Synced latest route.",
+      { currentRouteVersion: preflight.trip.routeVersion },
+    );
+  }
 
   const coords =
     input.lat != null && input.lng != null
@@ -180,7 +236,7 @@ export async function addOrInsertStop(
       tx,
       tripId,
       auth,
-      { requireActiveTrip: true },
+      { requireActiveTrip: true, forUpdate: true },
     );
 
     if (!permissions.canAddEditRoute) {
@@ -273,6 +329,7 @@ export async function addOrInsertStop(
       planned.legs,
     );
 
+    await syncTripOriginAndDestination(tx, tripId);
     await bumpTripVersions(tx, tripId, { bumpRoute: true });
 
     const afterStopName = input.insertAfterStopId
@@ -304,7 +361,22 @@ export async function updateStop(
   input: UpdateStopInput,
   auth: AuthContext,
 ): Promise<TripWorkspaceDTO> {
+  if (!isValidUuid(stopId)) {
+    throw new AppError(400, "INVALID_ID", "Invalid stop ID format");
+  }
   const db = getDb();
+
+  // Pre-flight auth & permission check before probing stop existence or geocoding
+  const preflight = await requireTripAndMember(db, tripId, auth, {
+    requireActiveTrip: true,
+  });
+  if (!preflight.permissions.canAddEditRoute) {
+    throw new AppError(
+      403,
+      "FORBIDDEN",
+      "Your trip permission policy restricts editing stops to Trip Admins.",
+    );
+  }
 
   const [existingStop] = await db
     .select()
@@ -314,6 +386,15 @@ export async function updateStop(
 
   if (!existingStop) {
     throw new AppError(404, "STOP_NOT_FOUND", "Stop not found");
+  }
+
+  if (existingStop.version !== input.expectedVersion) {
+    throw new AppError(
+      409,
+      "STOP_CONFLICT",
+      "This stop was updated by another member. Synced latest details.",
+      { currentVersion: existingStop.version },
+    );
   }
 
   let coords: { lat: number | null; lng: number | null } = {
@@ -335,6 +416,7 @@ export async function updateStop(
   await db.transaction(async (tx) => {
     const { member, permissions } = await requireTripAndMember(tx, tripId, auth, {
       requireActiveTrip: true,
+      forUpdate: true,
     });
 
     if (!permissions.canAddEditRoute) {
@@ -385,7 +467,7 @@ export async function updateStop(
         : stop.durationMinutes,
     );
 
-    await tx
+    const updatedStops = await tx
       .update(schema.routeStops)
       .set({
         name: input.name ?? stop.name,
@@ -397,8 +479,24 @@ export async function updateStop(
         lng: coords.lng,
         version: stop.version + 1,
       })
-      .where(eq(schema.routeStops.id, stopId));
+      .where(
+        and(
+          eq(schema.routeStops.id, stopId),
+          eq(schema.routeStops.tripId, tripId),
+          eq(schema.routeStops.version, input.expectedVersion),
+        ),
+      )
+      .returning({ id: schema.routeStops.id });
 
+    if (updatedStops.length === 0) {
+      throw new AppError(
+        409,
+        "STOP_CONFLICT",
+        "This stop was updated by another member. Synced latest details.",
+      );
+    }
+
+    await syncTripOriginAndDestination(tx, tripId);
     await bumpTripVersions(tx, tripId);
     await recordActivity(tx, {
       tripId,
@@ -418,6 +516,9 @@ export async function deleteStop(
   input: DeleteStopInput,
   auth: AuthContext,
 ): Promise<TripWorkspaceDTO> {
+  if (!isValidUuid(stopId)) {
+    throw new AppError(400, "INVALID_ID", "Invalid stop ID format");
+  }
   const db = getDb();
 
   await db.transaction(async (tx) => {
@@ -425,7 +526,7 @@ export async function deleteStop(
       tx,
       tripId,
       auth,
-      { requireActiveTrip: true },
+      { requireActiveTrip: true, forUpdate: true },
     );
 
     if (!permissions.canDeleteStop) {
@@ -498,6 +599,7 @@ export async function deleteStop(
     await applyStopOrderBulkTwoPhase(tx, tripId, planned.orderedStops);
     await syncRouteLegsDiff(tx, tripId, remainingLegs, planned.legs);
 
+    await syncTripOriginAndDestination(tx, tripId);
     await bumpTripVersions(tx, tripId, { bumpRoute: true });
     await recordActivity(tx, {
       tripId,
@@ -523,7 +625,7 @@ export async function reorderRoute(
       tx,
       tripId,
       auth,
-      { requireActiveTrip: true },
+      { requireActiveTrip: true, forUpdate: true },
     );
 
     if (!permissions.canReorderRoute) {
@@ -585,6 +687,7 @@ export async function reorderRoute(
     await applyStopOrderBulkTwoPhase(tx, tripId, planned.orderedStops);
     await syncRouteLegsDiff(tx, tripId, existingLegs, planned.legs);
 
+    await syncTripOriginAndDestination(tx, tripId);
     await bumpTripVersions(tx, tripId, { bumpRoute: true });
     await recordActivity(tx, {
       tripId,
@@ -610,7 +713,7 @@ export async function convertTripType(
       tx,
       tripId,
       auth,
-      { requireActiveTrip: true },
+      { requireActiveTrip: true, forUpdate: true },
     );
 
     if (!permissions.canAddEditRoute) {
@@ -746,7 +849,13 @@ export async function convertTripType(
       return;
     }
 
-    // MIRROR_OUTBOUND: replace return stops with reversed outbound intermediate stops + RETURN_HOME
+    // MIRROR_OUTBOUND: replace intermediate return stops with reversed outbound intermediate stops,
+    // while preserving the existing RETURN_HOME stop ID so tagged expenses stay linked.
+    const existingReturnHome = returnStops.find((s) => s.stopRole === "RETURN_HOME");
+    const nonHomeReturnStops = returnStops.filter(
+      (s) => s.id !== existingReturnHome?.id,
+    );
+
     if (returnStops.length > 0 && !permissions.canDeleteStop) {
       throw new AppError(
         403,
@@ -755,40 +864,70 @@ export async function convertTripType(
       );
     }
 
-    if (returnStops.length > 0) {
+    if (nonHomeReturnStops.length > 0) {
       await tx
         .delete(schema.routeStops)
-        .where(inArray(schema.routeStops.id, returnStops.map((s) => s.id)));
+        .where(
+          inArray(
+            schema.routeStops.id,
+            nonHomeReturnStops.map((s) => s.id),
+          ),
+        );
     }
 
     const midReversed = outboundStops.slice(1, -1).reverse();
-    const toInsert = [
-      ...midReversed.map((s, idx) => ({
-        tripId,
-        name: s.name,
-        stopRole: "RETURN_STOP" as const,
-        legPhase: "RETURN" as const,
-        orderIndex: outboundStops.length + idx,
-        lat: s.lat,
-        lng: s.lng,
-        notes: s.notes,
-      })),
-      {
-        tripId,
-        name: originStop.name,
-        stopRole: "RETURN_HOME" as const,
-        legPhase: "RETURN" as const,
-        orderIndex: outboundStops.length + midReversed.length,
-        lat: originStop.lat,
-        lng: originStop.lng,
-        notes: "Return home",
-      },
-    ];
+    const insertedMid =
+      midReversed.length > 0
+        ? await tx
+            .insert(schema.routeStops)
+            .values(
+              midReversed.map((s, idx) => ({
+                tripId,
+                name: s.name,
+                stopRole: "RETURN_STOP" as const,
+                legPhase: "RETURN" as const,
+                orderIndex: -(outboundStops.length + idx + 2000),
+                lat: s.lat,
+                lng: s.lng,
+                notes: s.notes,
+              })),
+            )
+            .returning()
+        : [];
 
-    const insertedReturn = await tx
-      .insert(schema.routeStops)
-      .values(toInsert)
-      .returning();
+    let finalReturnHome: typeof schema.routeStops.$inferSelect;
+    if (existingReturnHome) {
+      const [updatedHome] = await tx
+        .update(schema.routeStops)
+        .set({
+          name: originStop.name,
+          stopRole: "RETURN_HOME",
+          legPhase: "RETURN",
+          lat: originStop.lat,
+          lng: originStop.lng,
+          notes: existingReturnHome.notes ?? "Return home",
+        })
+        .where(eq(schema.routeStops.id, existingReturnHome.id))
+        .returning();
+      finalReturnHome = updatedHome;
+    } else {
+      const [insertedHome] = await tx
+        .insert(schema.routeStops)
+        .values({
+          tripId,
+          name: originStop.name,
+          stopRole: "RETURN_HOME" as const,
+          legPhase: "RETURN" as const,
+          orderIndex: -(outboundStops.length + midReversed.length + 2000),
+          lat: originStop.lat,
+          lng: originStop.lng,
+          notes: "Return home",
+        })
+        .returning();
+      finalReturnHome = insertedHome;
+    }
+
+    const insertedReturn = [...insertedMid, finalReturnHome];
 
     const fullStops = [
       ...outboundStops.map((s, idx) => ({
@@ -812,8 +951,9 @@ export async function convertTripType(
 
     await applyStopOrderBulkTwoPhase(tx, tripId, fullStops);
 
+    const deletedReturnIds = new Set(nonHomeReturnStops.map((rs) => rs.id));
     const remainingLegs = existingLegs.filter(
-      (l) => !returnStops.some((rs) => rs.id === l.fromStopId || rs.id === l.toStopId),
+      (l) => !deletedReturnIds.has(l.fromStopId) && !deletedReturnIds.has(l.toStopId),
     );
     const plannedLegs: RouteLegPlan[] = [];
     for (let i = 0; i < fullStops.length - 1; i++) {
@@ -859,6 +999,9 @@ export async function updateLeg(
   input: UpdateLegInput,
   auth: AuthContext,
 ): Promise<TripWorkspaceDTO> {
+  if (!isValidUuid(legId)) {
+    throw new AppError(400, "INVALID_ID", "Invalid leg ID format");
+  }
   const db = getDb();
 
   await db.transaction(async (tx) => {
@@ -866,7 +1009,7 @@ export async function updateLeg(
       tx,
       tripId,
       auth,
-      { requireActiveTrip: true },
+      { requireActiveTrip: true, forUpdate: true },
     );
 
     if (!permissions.canAddEditRoute) {
@@ -934,6 +1077,9 @@ export async function upsertLegVariant(
   input: UpsertLegVariantInput,
   auth: AuthContext,
 ): Promise<TripWorkspaceDTO> {
+  if (!isValidUuid(legId)) {
+    throw new AppError(400, "INVALID_ID", "Invalid leg ID format");
+  }
   const db = getDb();
 
   await db.transaction(async (tx) => {
@@ -941,7 +1087,7 @@ export async function upsertLegVariant(
       tx,
       tripId,
       auth,
-      { requireActiveTrip: true },
+      { requireActiveTrip: true, forUpdate: true },
     );
 
     if (!permissions.canAddEditRoute) {
@@ -1031,6 +1177,23 @@ export async function upsertLegVariant(
       })),
     );
 
+    // Clean up any variant on this leg that was left with zero members after reassignment
+    const nonEmptyVariants = await tx
+      .selectDistinct({ variantId: schema.routeLegVariantMembers.variantId })
+      .from(schema.routeLegVariantMembers)
+      .where(eq(schema.routeLegVariantMembers.legId, legId));
+    const activeVariantIds = nonEmptyVariants.map((r) => r.variantId);
+    if (activeVariantIds.length > 0) {
+      await tx
+        .delete(schema.routeLegVariants)
+        .where(
+          and(
+            eq(schema.routeLegVariants.legId, legId),
+            notInArray(schema.routeLegVariants.id, activeVariantIds),
+          ),
+        );
+    }
+
     await bumpTripVersions(tx, tripId, { bumpRoute: true });
     await recordActivity(tx, {
       tripId,
@@ -1051,6 +1214,9 @@ export async function deleteLegVariant(
   expectedRouteVersion: number,
   auth: AuthContext,
 ): Promise<TripWorkspaceDTO> {
+  if (!isValidUuid(legId) || !isValidUuid(variantId)) {
+    throw new AppError(400, "INVALID_ID", "Invalid leg or variant ID format");
+  }
   const db = getDb();
 
   await db.transaction(async (tx) => {
@@ -1058,7 +1224,7 @@ export async function deleteLegVariant(
       tx,
       tripId,
       auth,
-      { requireActiveTrip: true },
+      { requireActiveTrip: true, forUpdate: true },
     );
 
     if (!permissions.canAddEditRoute) {
@@ -1101,7 +1267,11 @@ export async function getOrGenerateStopGuide(
   tripId: string,
   stopId: string,
   auth: AuthContext,
+  clientIp = "unknown",
 ): Promise<StopGuideDTO> {
+  if (!isValidUuid(stopId)) {
+    throw new AppError(400, "INVALID_ID", "Invalid stop ID format");
+  }
   const db = getDb();
   await requireTripAndMember(db, tripId, auth);
 
@@ -1142,13 +1312,26 @@ export async function getOrGenerateStopGuide(
     .where(eq(schema.stopGuidesCache.stopKey, cacheKey))
     .limit(1);
 
-  if (cached) {
+  if (cached && cached.source === "gemini") {
     const parsed = JSON.parse(cached.payloadJson) as Omit<StopGuideDTO, "stopId">;
     return {
       ...parsed,
       stopId: stop.id,
     };
   }
+
+  enforceRateLimit({
+    key: `stop-guide-ip:${clientIp}`,
+    limit: 12,
+    windowMs: 60_000,
+    message: "Too many AI stop guide requests. Please wait a moment and try again.",
+  });
+  enforceRateLimit({
+    key: `stop-guide-trip:${tripId}`,
+    limit: 20,
+    windowMs: 10 * 60_000,
+    message: "AI stop guide rate limit reached for this trip. Please try again shortly.",
+  });
 
   const guide = await generateStopGuideWithFallback({
     stopId: stop.id,
@@ -1157,17 +1340,26 @@ export async function getOrGenerateStopGuide(
     travelMode: incomingMode,
   });
 
-  try {
-    await db
-      .insert(schema.stopGuidesCache)
-      .values({
-        stopKey: cacheKey,
-        payloadJson: JSON.stringify(guide),
-        source: guide.source,
-      })
-      .onConflictDoNothing();
-  } catch {
-    // Non-fatal
+  if (guide.source === "gemini") {
+    try {
+      await db
+        .insert(schema.stopGuidesCache)
+        .values({
+          stopKey: cacheKey,
+          payloadJson: JSON.stringify(guide),
+          source: guide.source,
+        })
+        .onConflictDoUpdate({
+          target: schema.stopGuidesCache.stopKey,
+          set: {
+            payloadJson: JSON.stringify(guide),
+            source: guide.source,
+            updatedAt: new Date(),
+          },
+        });
+    } catch {
+      // Non-fatal
+    }
   }
 
   return guide;

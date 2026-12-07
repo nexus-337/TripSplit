@@ -146,7 +146,6 @@ export const apiClient = {
     status: string;
     isDemo: boolean;
     memberCount: number;
-    members: Array<{ id: string; displayName: string; status: string; role: string }>;
   }> {
     return requestJson(`/api/join?code=${encodeURIComponent(code)}`);
   },

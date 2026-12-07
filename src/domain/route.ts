@@ -496,6 +496,21 @@ export function computeCurrentTripStage(params: {
       }
 
       if (
+        i === stops.length - 1 &&
+        arrMs != null &&
+        depMs == null &&
+        nowMs >= arrMs &&
+        formatLocalDateInZone(now, trip.timezone) <= trip.endDate
+      ) {
+        return {
+          statusLabel: "At Stop",
+          headline: `Currently at ${stop.name}`,
+          subline: "Final stop on itinerary",
+          tone: "emerald",
+        };
+      }
+
+      if (
         depMs != null &&
         nextStop &&
         nextArrMs != null &&
@@ -566,7 +581,7 @@ function haversineKm(
   const a =
     Math.sin(dLat / 2) ** 2 +
     Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
-  return 2 * R * Math.asin(Math.sqrt(a));
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(Math.max(0, a))));
 }
 
 /**
