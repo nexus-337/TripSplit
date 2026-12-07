@@ -79,10 +79,7 @@ TripSplit is a collaborative, mobile-first web application for planning multi-st
    ```bash
    npm install
    ```
-2. Copy `.env.example` to `.env.local` and configure:
-   ```bash
-   cp .env.example .env.local
-   ```
+2. Create a `.env.local` file in the project root and configure:
    - `DATABASE_URL`: Neon pooled connection string (`-pooler` hostname)
    - `DIRECT_URL`: Neon direct connection string (for `drizzle-kit push`)
    - `SESSION_SECRET`: 32+ byte random hex string (`openssl rand -hex 32`)
