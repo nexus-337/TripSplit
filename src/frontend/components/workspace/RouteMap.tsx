@@ -45,7 +45,16 @@ export default function RouteMap({
 
     overlayLayerRef.current = L.layerGroup().addTo(map);
 
+    const timer = setTimeout(() => map.invalidateSize(), 120);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined" && containerRef.current) {
+      ro = new ResizeObserver(() => map.invalidateSize());
+      ro.observe(containerRef.current);
+    }
+
     return () => {
+      clearTimeout(timer);
+      ro?.disconnect();
       map.remove();
       mapRef.current = null;
       overlayLayerRef.current = null;

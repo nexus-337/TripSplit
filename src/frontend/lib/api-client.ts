@@ -104,6 +104,18 @@ export function broadcastTripUpdate(tripId: string, eventVersion: number): void 
   }
 }
 
+function buildRequestSignal(externalSignal?: AbortSignal | null): AbortSignal | undefined {
+  if (typeof AbortSignal === "undefined" || typeof AbortSignal.timeout !== "function") {
+    return externalSignal ?? undefined;
+  }
+  const timeoutSignal = AbortSignal.timeout(15_000);
+  if (!externalSignal) return timeoutSignal;
+  if (typeof AbortSignal.any === "function") {
+    return AbortSignal.any([externalSignal, timeoutSignal]);
+  }
+  return externalSignal;
+}
+
 async function requestJson<T>(
   url: string,
   options?: RequestInit & { tripIdForDemoHeader?: string },
@@ -121,6 +133,7 @@ async function requestJson<T>(
 
   const res = await fetch(url, {
     ...options,
+    signal: buildRequestSignal(options?.signal),
     headers,
     cache: "no-store",
   });
@@ -130,7 +143,7 @@ async function requestJson<T>(
     try {
       payload = await res.json();
     } catch {
-      // ignore non-json
+      // Ignore non-JSON error responses
     }
     throw new ApiClientError(
       res.status,
@@ -143,8 +156,24 @@ async function requestJson<T>(
   return (await res.json()) as T;
 }
 
+function tripJson<T>(
+  tripId: string,
+  suffix = "",
+  options?: RequestInit & { jsonBody?: unknown },
+): Promise<T> {
+  const { jsonBody, ...rest } = options ?? {};
+  return requestJson<T>(`/api/trips/${tripId}${suffix}`, {
+    ...rest,
+    ...(jsonBody !== undefined ? { body: JSON.stringify(jsonBody) } : {}),
+    tripIdForDemoHeader: tripId,
+  });
+}
+
 export const apiClient = {
-  async suggestPlaces(query: string, signal?: AbortSignal): Promise<PlaceSuggestionDTO[]> {
+  async suggestPlaces(
+    query: string,
+    signal?: AbortSignal,
+  ): Promise<PlaceSuggestionDTO[]> {
     const normalized = query.trim().toLowerCase();
     if (normalized.length < 2) return [];
     const res = await requestJson<{ suggestions: PlaceSuggestionDTO[] }>(
@@ -224,46 +253,33 @@ export const apiClient = {
   },
 
   sendMessage(tripId: string, body: string): Promise<SendMessageResponseDTO> {
-    return requestJson(`/api/trips/${tripId}/messages`, {
+    return tripJson(tripId, "/messages", {
       method: "POST",
-      body: JSON.stringify({ body }),
-      tripIdForDemoHeader: tripId,
+      jsonBody: { body },
     });
   },
 
   getWorkspace(tripId: string): Promise<TripWorkspaceDTO> {
-    return requestJson(`/api/trips/${tripId}`, {
-      tripIdForDemoHeader: tripId,
-    });
+    return tripJson(tripId);
   },
 
   syncCheck(tripId: string, sinceEventVersion: number): Promise<SyncStatusDTO> {
-    return requestJson(
-      `/api/trips/${tripId}/sync?since=${encodeURIComponent(sinceEventVersion)}`,
-      { tripIdForDemoHeader: tripId },
+    return tripJson(
+      tripId,
+      `/sync?since=${encodeURIComponent(sinceEventVersion)}`,
     );
   },
 
   updateTrip(tripId: string, input: UpdateTripInput): Promise<TripWorkspaceDTO> {
-    return requestJson(`/api/trips/${tripId}`, {
-      method: "PATCH",
-      body: JSON.stringify(input),
-      tripIdForDemoHeader: tripId,
-    });
+    return tripJson(tripId, "", { method: "PATCH", jsonBody: input });
   },
 
   closeTrip(tripId: string): Promise<TripWorkspaceDTO> {
-    return requestJson(`/api/trips/${tripId}/close`, {
-      method: "POST",
-      tripIdForDemoHeader: tripId,
-    });
+    return tripJson(tripId, "/close", { method: "POST" });
   },
 
   reopenTrip(tripId: string): Promise<TripWorkspaceDTO> {
-    return requestJson(`/api/trips/${tripId}/reopen`, {
-      method: "POST",
-      tripIdForDemoHeader: tripId,
-    });
+    return tripJson(tripId, "/reopen", { method: "POST" });
   },
 
   async switchDemoActor(tripId: string, memberId: string): Promise<TripMemberDTO> {
@@ -283,19 +299,14 @@ export const apiClient = {
     memberId: string,
     input: UpdateMemberInput,
   ): Promise<TripWorkspaceDTO> {
-    return requestJson(`/api/trips/${tripId}/members/${memberId}`, {
+    return tripJson(tripId, `/members/${memberId}`, {
       method: "PATCH",
-      body: JSON.stringify(input),
-      tripIdForDemoHeader: tripId,
+      jsonBody: input,
     });
   },
 
   addStop(tripId: string, input: CreateStopInput): Promise<TripWorkspaceDTO> {
-    return requestJson(`/api/trips/${tripId}/stops`, {
-      method: "POST",
-      body: JSON.stringify(input),
-      tripIdForDemoHeader: tripId,
-    });
+    return tripJson(tripId, "/stops", { method: "POST", jsonBody: input });
   },
 
   updateStop(
@@ -303,10 +314,9 @@ export const apiClient = {
     stopId: string,
     input: UpdateStopInput,
   ): Promise<TripWorkspaceDTO> {
-    return requestJson(`/api/trips/${tripId}/stops/${stopId}`, {
+    return tripJson(tripId, `/stops/${stopId}`, {
       method: "PATCH",
-      body: JSON.stringify(input),
-      tripIdForDemoHeader: tripId,
+      jsonBody: input,
     });
   },
 
@@ -315,19 +325,19 @@ export const apiClient = {
     stopId: string,
     input: DeleteStopInput,
   ): Promise<TripWorkspaceDTO> {
-    return requestJson(`/api/trips/${tripId}/stops/${stopId}`, {
+    const qs = new URLSearchParams({
+      expectedRouteVersion: String(input.expectedRouteVersion),
+      ...(input.bridgedTravelMode
+        ? { bridgedTravelMode: input.bridgedTravelMode }
+        : {}),
+    });
+    return tripJson(tripId, `/stops/${stopId}?${qs.toString()}`, {
       method: "DELETE",
-      body: JSON.stringify(input),
-      tripIdForDemoHeader: tripId,
     });
   },
 
   reorderRoute(tripId: string, input: ReorderRouteInput): Promise<TripWorkspaceDTO> {
-    return requestJson(`/api/trips/${tripId}/route/reorder`, {
-      method: "PUT",
-      body: JSON.stringify(input),
-      tripIdForDemoHeader: tripId,
-    });
+    return tripJson(tripId, "/route/reorder", { method: "PUT", jsonBody: input });
   },
 
   updateLeg(
@@ -335,21 +345,16 @@ export const apiClient = {
     legId: string,
     input: UpdateLegInput,
   ): Promise<TripWorkspaceDTO> {
-    return requestJson(`/api/trips/${tripId}/legs/${legId}`, {
-      method: "PATCH",
-      body: JSON.stringify(input),
-      tripIdForDemoHeader: tripId,
-    });
+    return tripJson(tripId, `/legs/${legId}`, { method: "PATCH", jsonBody: input });
   },
 
   convertTripType(
     tripId: string,
     input: ConvertTripTypeInput,
   ): Promise<TripWorkspaceDTO> {
-    return requestJson(`/api/trips/${tripId}/route/trip-type`, {
+    return tripJson(tripId, "/route/trip-type", {
       method: "POST",
-      body: JSON.stringify(input),
-      tripIdForDemoHeader: tripId,
+      jsonBody: input,
     });
   },
 
@@ -358,10 +363,9 @@ export const apiClient = {
     legId: string,
     input: UpsertLegVariantInput,
   ): Promise<TripWorkspaceDTO> {
-    return requestJson(`/api/trips/${tripId}/legs/${legId}/variants`, {
+    return tripJson(tripId, `/legs/${legId}/variants`, {
       method: "POST",
-      body: JSON.stringify(input),
-      tripIdForDemoHeader: tripId,
+      jsonBody: input,
     });
   },
 
@@ -371,29 +375,22 @@ export const apiClient = {
     variantId: string,
     expectedRouteVersion: number,
   ): Promise<TripWorkspaceDTO> {
-    return requestJson(
-      `/api/trips/${tripId}/legs/${legId}/variants/${variantId}`,
-      {
-        method: "DELETE",
-        body: JSON.stringify({ expectedRouteVersion }),
-        tripIdForDemoHeader: tripId,
-      },
+    const qs = new URLSearchParams({
+      expectedRouteVersion: String(expectedRouteVersion),
+    });
+    return tripJson(
+      tripId,
+      `/legs/${legId}/variants/${variantId}?${qs.toString()}`,
+      { method: "DELETE" },
     );
   },
 
   fetchStopGuide(tripId: string, stopId: string): Promise<StopGuideDTO> {
-    return requestJson(`/api/trips/${tripId}/stops/${stopId}/guide`, {
-      method: "POST",
-      tripIdForDemoHeader: tripId,
-    });
+    return tripJson(tripId, `/stops/${stopId}/guide`, { method: "POST" });
   },
 
   createExpense(tripId: string, input: CreateExpenseInput): Promise<TripWorkspaceDTO> {
-    return requestJson(`/api/trips/${tripId}/expenses`, {
-      method: "POST",
-      body: JSON.stringify(input),
-      tripIdForDemoHeader: tripId,
-    });
+    return tripJson(tripId, "/expenses", { method: "POST", jsonBody: input });
   },
 
   updateExpense(
@@ -401,41 +398,28 @@ export const apiClient = {
     expenseId: string,
     input: UpdateExpenseInput,
   ): Promise<TripWorkspaceDTO> {
-    return requestJson(`/api/trips/${tripId}/expenses/${expenseId}`, {
+    return tripJson(tripId, `/expenses/${expenseId}`, {
       method: "PATCH",
-      body: JSON.stringify(input),
-      tripIdForDemoHeader: tripId,
+      jsonBody: input,
     });
   },
 
   deleteExpense(tripId: string, expenseId: string): Promise<TripWorkspaceDTO> {
-    return requestJson(`/api/trips/${tripId}/expenses/${expenseId}`, {
-      method: "DELETE",
-      tripIdForDemoHeader: tripId,
-    });
+    return tripJson(tripId, `/expenses/${expenseId}`, { method: "DELETE" });
   },
 
   getAnalytics(tripId: string): Promise<AnalyticsDTO> {
-    return requestJson(`/api/trips/${tripId}/analytics`, {
-      tripIdForDemoHeader: tripId,
-    });
+    return tripJson(tripId, "/analytics");
   },
 
   recordSettlement(
     tripId: string,
     input: RecordSettlementInput,
   ): Promise<TripWorkspaceDTO> {
-    return requestJson(`/api/trips/${tripId}/settlement`, {
-      method: "POST",
-      body: JSON.stringify(input),
-      tripIdForDemoHeader: tripId,
-    });
+    return tripJson(tripId, "/settlement", { method: "POST", jsonBody: input });
   },
 
   voidSettlement(tripId: string, paymentId: string): Promise<TripWorkspaceDTO> {
-    return requestJson(`/api/trips/${tripId}/settlement/${paymentId}`, {
-      method: "DELETE",
-      tripIdForDemoHeader: tripId,
-    });
+    return tripJson(tripId, `/settlement/${paymentId}`, { method: "DELETE" });
   },
 };

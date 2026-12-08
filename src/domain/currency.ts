@@ -187,16 +187,20 @@ export function convertMinorToBase(params: {
   const rate = BigInt(fxRateMicros);
   const microScale = 1_000_000n;
 
+  let rounded: bigint;
   if (baseDecimals >= origDecimals) {
     const scale = 10n ** BigInt(baseDecimals - origDecimals);
     const numerator = amount * rate * scale;
-    const rounded = (numerator + microScale / 2n) / microScale;
-    return Number(rounded);
+    rounded = (numerator + microScale / 2n) / microScale;
+  } else {
+    const invScale = 10n ** BigInt(origDecimals - baseDecimals);
+    const denominator = microScale * invScale;
+    const numerator = amount * rate;
+    rounded = (numerator + denominator / 2n) / denominator;
   }
 
-  const invScale = 10n ** BigInt(origDecimals - baseDecimals);
-  const denominator = microScale * invScale;
-  const numerator = amount * rate;
-  const rounded = (numerator + denominator / 2n) / denominator;
+  if (rounded > BigInt(Number.MAX_SAFE_INTEGER)) {
+    throw new Error("Converted monetary amount exceeds safe integer range");
+  }
   return Number(rounded);
 }

@@ -1,17 +1,10 @@
 import type { SendTripMessageInput } from "@/contracts/schemas";
-import type {
-  MemberRole,
-  MemberStatus,
-  SendMessageResponseDTO,
-} from "@/contracts/types";
+import type { SendMessageResponseDTO } from "@/contracts/types";
 import { getDb, schema } from "@/server/db";
 import { enforceDistributedRateLimit } from "@/server/http/rateLimit";
+import { bumpTripVersions } from "./activityLogger";
+import { type AuthContext, requireTripAndMember } from "./authGuard";
 import { AppError } from "./errors";
-import {
-  type AuthContext,
-  bumpTripVersions,
-  requireTripAndMember,
-} from "./helpers";
 
 export async function sendTripMessage(
   tripId: string,
@@ -55,9 +48,9 @@ export async function sendTripMessage(
         senderMemberId: inserted.senderMemberId,
         senderName: member.displayName,
         senderAvatarColor: member.avatarColor,
-        senderRole: member.role as MemberRole,
+        senderRole: member.role,
         senderIsCreator: member.isCreator,
-        senderStatus: member.status as MemberStatus,
+        senderStatus: member.status,
         body: inserted.body,
         createdAt: inserted.createdAt.toISOString(),
       },

@@ -8,22 +8,8 @@ import {
   hashSecretLoginCode,
 } from "@/server/auth/session";
 import { enforceDistributedRateLimit } from "@/server/http/rateLimit";
-import { AppError } from "./errors";
-import type { DbOrTx } from "./helpers";
-
-function isSecretCodeHashUniqueViolation(err: unknown): boolean {
-  const e = err as {
-    code?: string;
-    constraint?: string;
-    detail?: string;
-    cause?: { code?: string; constraint?: string; detail?: string };
-  };
-  const code = e?.code ?? e?.cause?.code;
-  if (code !== "23505") return false;
-  const constraint = e?.constraint ?? e?.cause?.constraint ?? "";
-  const detail = e?.detail ?? e?.cause?.detail ?? "";
-  return constraint.includes("secret_code") || detail.includes("secret_code");
-}
+import type { DbOrTx } from "./authGuard";
+import { AppError, isUniqueViolationFor } from "./errors";
 
 /**
  * Ensures a database-backed encrypted + HMAC-indexed secret recovery code exists for `userId`.
@@ -84,7 +70,7 @@ export async function ensureUserAccount(
         };
       }
     } catch (err) {
-      if (attempt < 4 && isSecretCodeHashUniqueViolation(err)) {
+      if (attempt < 4 && isUniqueViolationFor(err, "secret_code")) {
         continue;
       }
       throw err;
@@ -110,7 +96,7 @@ export async function verifyAccountTokenVersion(
     .limit(1);
 
   if (!row) {
-    return tokenVersion === 1;
+    return false;
   }
   return row.tokenVersion === tokenVersion;
 }

@@ -2,31 +2,32 @@
 
 import { useEffect, useRef, useState } from "react";
 import { MessageSquare, Send, Users } from "lucide-react";
-import type { TripWorkspaceDTO } from "@/contracts/types";
 import { apiClient, broadcastTripUpdate } from "@/frontend/lib/api-client";
+import { formatShortDateTime } from "@/frontend/lib/format";
+import { useTripWorkspace } from "@/frontend/lib/TripWorkspaceContext";
 import { Badge, Button, Card } from "../ui/Primitives";
 
-export function ChatTab({
-  workspace,
-  onWorkspaceUpdated,
-  onNotify,
-}: {
-  workspace: TripWorkspaceDTO;
-  onWorkspaceUpdated: (next: TripWorkspaceDTO) => void;
-  onNotify: (msg: string, tone?: "info" | "error") => void;
-}) {
+export function ChatTab() {
+  const { workspace, applyWorkspaceUpdate, refreshLatest, notify } =
+    useTripWorkspace();
   const { trip, members, currentMember, messages } = workspace;
   const [body, setBody] = useState("");
   const [sending, setSending] = useState(false);
-  const bottomRef = useRef<HTMLDivElement | null>(null);
-  const lastCountRef = useRef<number>(messages.length);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const latestMessageId = messages.at(-1)?.id ?? null;
+  const lastSeenIdRef = useRef<string | null>(latestMessageId);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({
-      behavior: messages.length > lastCountRef.current ? "smooth" : "auto",
+    const container = scrollContainerRef.current;
+    if (!container) return;
+    const isNewArrival =
+      latestMessageId !== null && latestMessageId !== lastSeenIdRef.current;
+    container.scrollTo({
+      top: container.scrollHeight,
+      behavior: isNewArrival ? "smooth" : "auto",
     });
-    lastCountRef.current = messages.length;
-  }, [messages.length]);
+    lastSeenIdRef.current = latestMessageId;
+  }, [latestMessageId]);
 
   async function handleSend(e?: React.FormEvent) {
     e?.preventDefault();
@@ -38,19 +39,28 @@ export function ChatTab({
       const res = await apiClient.sendMessage(trip.id, trimmed);
       setBody("");
       broadcastTripUpdate(trip.id, res.eventVersion);
-      const nextMessages = workspace.messages.some((m) => m.id === res.message.id)
-        ? workspace.messages
-        : [...workspace.messages, res.message];
-      onWorkspaceUpdated({
-        ...workspace,
-        trip: {
-          ...workspace.trip,
-          eventVersion: Math.max(workspace.trip.eventVersion, res.eventVersion),
-        },
-        messages: nextMessages,
+      let hasSkippedEvents = false;
+      applyWorkspaceUpdate((prev) => {
+        if (res.eventVersion > prev.trip.eventVersion + 1) {
+          hasSkippedEvents = true;
+        }
+        const nextMessages = prev.messages.some((m) => m.id === res.message.id)
+          ? prev.messages
+          : [...prev.messages, res.message];
+        return {
+          ...prev,
+          trip: {
+            ...prev.trip,
+            eventVersion: Math.max(prev.trip.eventVersion, res.eventVersion),
+          },
+          messages: nextMessages,
+        };
       });
+      if (hasSkippedEvents) {
+        void refreshLatest();
+      }
     } catch (err) {
-      onNotify(
+      notify(
         err instanceof Error ? err.message : "Could not send message",
         "error",
       );
@@ -61,7 +71,6 @@ export function ChatTab({
 
   return (
     <div className="space-y-4">
-      {/* Members Roster Strip */}
       <Card className="p-4">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
           <div>
@@ -70,7 +79,8 @@ export function ChatTab({
               Trip Group Chat
             </h2>
             <p className="text-xs text-[var(--text-muted)]">
-              Live collaborative chat across all {members.length} trip members (auto-synced across browsers).
+              Live collaborative chat across all {members.length} trip members
+              (auto-synced across browsers).
             </p>
           </div>
           <Badge tone="cyan">
@@ -98,7 +108,9 @@ export function ChatTab({
                   {isMe ? " (You)" : ""}
                 </span>
                 {m.status === "LEFT" && (
-                  <span className="text-[10px] text-amber-400">· Left</span>
+                  <span className="text-[10px] text-amber-500 dark:text-amber-400">
+                    · Left
+                  </span>
                 )}
               </span>
             );
@@ -106,9 +118,8 @@ export function ChatTab({
         </div>
       </Card>
 
-      {/* Message Stream + Composer */}
       <Card className="flex flex-col overflow-hidden">
-        <div className="h-[420px] overflow-y-auto p-4 space-y-3">
+        <div ref={scrollContainerRef} className="h-[420px] overflow-y-auto p-4 space-y-3">
           {messages.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center text-center text-xs text-[var(--text-muted)]">
               <MessageSquare className="h-7 w-7 text-cyan-400/70 mb-2" />
@@ -116,19 +127,14 @@ export function ChatTab({
                 No messages yet
               </p>
               <p className="mt-1 max-w-xs">
-                Coordinate meeting points, parallel routes, bookings, or settlements with everyone in the group.
+                Coordinate meeting points, parallel routes, bookings, or
+                settlements with everyone in the group.
               </p>
             </div>
           ) : (
             messages.map((msg) => {
               const isMe = currentMember?.id === msg.senderMemberId;
-              const timeText = new Date(msg.createdAt).toLocaleString("en-IN", {
-                day: "numeric",
-                month: "short",
-                hour: "2-digit",
-                minute: "2-digit",
-                timeZone: trip.timezone,
-              });
+              const timeText = formatShortDateTime(msg.createdAt, trip.timezone);
 
               return (
                 <div
@@ -157,12 +163,18 @@ export function ChatTab({
                         {isMe ? "You" : msg.senderName}
                       </span>
                       {msg.senderIsCreator ? (
-                        <span className="text-amber-400">Creator</span>
+                        <span className="text-amber-500 dark:text-amber-400">
+                          Creator
+                        </span>
                       ) : msg.senderRole === "ADMIN" ? (
-                        <span className="text-indigo-400">Admin</span>
+                        <span className="text-indigo-500 dark:text-indigo-400">
+                          Admin
+                        </span>
                       ) : null}
                       {msg.senderStatus === "LEFT" && (
-                        <span className="text-amber-400">· Left early</span>
+                        <span className="text-amber-500 dark:text-amber-400">
+                          · Left early
+                        </span>
                       )}
                       <span>· {timeText}</span>
                     </div>
@@ -174,7 +186,6 @@ export function ChatTab({
               );
             })
           )}
-          <div ref={bottomRef} />
         </div>
 
         <form

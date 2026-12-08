@@ -1,35 +1,25 @@
 import { NextResponse } from "next/server";
 import { deleteLegVariantSchema } from "@/contracts/schemas";
-import {
-  handleApiError,
-  parseJsonBody,
-  readAuthContext,
-  requireUuidParam,
-} from "@/server/http/routeHandler";
-import { deleteLegVariant } from "@/server/services/routeService";
+import { parseDeletePayload, withTripRoute } from "@/server/http/routeHandler";
+import { deleteLegVariant } from "@/server/services/legService";
 
 export const dynamic = "force-dynamic";
 
-export async function DELETE(
-  request: Request,
-  context: { params: Promise<{ id: string; legId: string; variantId: string }> },
-) {
-  try {
-    const { id, legId, variantId } = await context.params;
-    requireUuidParam(id, "trip ID");
-    requireUuidParam(legId, "leg ID");
-    requireUuidParam(variantId, "variant ID");
-    const auth = await readAuthContext(request, id);
-    const input = await parseJsonBody(request, deleteLegVariantSchema);
+export const DELETE = withTripRoute<{
+  id: string;
+  legId: string;
+  variantId: string;
+}>(
+  async ({ request, params, auth }) => {
+    const input = await parseDeletePayload(request, deleteLegVariantSchema);
     const workspace = await deleteLegVariant(
-      id,
-      legId,
-      variantId,
+      params.id,
+      params.legId,
+      params.variantId,
       input.expectedRouteVersion,
       auth,
     );
     return NextResponse.json(workspace);
-  } catch (err) {
-    return handleApiError(err);
-  }
-}
+  },
+  ["legId", "variantId"],
+);

@@ -187,6 +187,8 @@ export async function suggestPlaces(rawQuery: string): Promise<PlaceSuggestionDT
   return combined;
 }
 
+const GEOCODE_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
 export async function geocodeStopName(
   placeName: string,
 ): Promise<Coordinates | null> {
@@ -205,7 +207,10 @@ export async function geocodeStopName(
       .from(schema.geocodeCache)
       .where(eq(schema.geocodeCache.queryKey, queryKey))
       .limit(1);
-    if (cached.length > 0) {
+    if (
+      cached.length > 0 &&
+      Date.now() - cached[0].updatedAt.getTime() < GEOCODE_CACHE_TTL_MS
+    ) {
       return { lat: cached[0].lat, lng: cached[0].lng };
     }
   } catch {
@@ -225,7 +230,15 @@ export async function geocodeStopName(
         lat: best.lat,
         lng: best.lng,
       })
-      .onConflictDoNothing();
+      .onConflictDoUpdate({
+        target: schema.geocodeCache.queryKey,
+        set: {
+          displayName: best.displayName,
+          lat: best.lat,
+          lng: best.lng,
+          updatedAt: new Date(),
+        },
+      });
   } catch {
     // Cache failure non-fatal
   }

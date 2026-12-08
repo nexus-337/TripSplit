@@ -17,17 +17,21 @@ export default function MapPinPicker({
   const markerRef = useRef<L.Marker | null>(null);
   const onPickRef = useRef(onPick);
   onPickRef.current = onPick;
+  const initialCoordsRef = useRef({ lat, lng });
 
   useEffect(() => {
     const el = containerRef.current;
     if (!el || mapRef.current) return;
 
-    const initialCenter: [number, number] =
-      lat != null && lng != null ? [lat, lng] : [26.5, 75.5];
+    const initial = initialCoordsRef.current;
+    const hasInitial = initial.lat != null && initial.lng != null;
+    const initialCenter: [number, number] = hasInitial
+      ? [initial.lat!, initial.lng!]
+      : [26.5, 75.5];
 
     const map = L.map(el, {
       center: initialCenter,
-      zoom: lat != null && lng != null ? 10 : 5,
+      zoom: hasInitial ? 10 : 5,
       zoomControl: true,
     });
     mapRef.current = map;
@@ -59,7 +63,6 @@ export default function MapPinPicker({
       mapRef.current = null;
       markerRef.current = null;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {

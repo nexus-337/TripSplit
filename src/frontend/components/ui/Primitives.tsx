@@ -1,7 +1,39 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { X } from "lucide-react";
+
+const BUTTON_VARIANTS = {
+  primary:
+    "bg-cyan-500 text-slate-950 font-semibold hover:bg-cyan-400 active:bg-cyan-600 shadow-sm shadow-cyan-500/20",
+  emerald:
+    "bg-emerald-500 text-slate-950 font-semibold hover:bg-emerald-400 active:bg-emerald-600 shadow-sm shadow-emerald-500/20",
+  secondary:
+    "border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] font-medium hover:opacity-90",
+  ghost:
+    "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] font-medium",
+  danger:
+    "bg-rose-500/15 text-rose-500 border border-rose-500/30 hover:bg-rose-500/25 font-medium",
+} as const;
+
+const BUTTON_SIZES = {
+  sm: "h-8 px-3 text-xs rounded-lg gap-1.5",
+  md: "h-10 px-4 text-sm rounded-xl gap-2",
+  lg: "h-11 px-5 text-sm rounded-xl gap-2",
+} as const;
+
+export function buttonClassName(
+  variant: keyof typeof BUTTON_VARIANTS = "primary",
+  size: keyof typeof BUTTON_SIZES = "md",
+  className?: string,
+): string {
+  return cn(
+    "inline-flex items-center justify-center transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
+    BUTTON_VARIANTS[variant],
+    BUTTON_SIZES[size],
+    className,
+  );
+}
 
 export function cn(...classes: Array<string | false | null | undefined>): string {
   return classes.filter(Boolean).join(" ");
@@ -33,35 +65,12 @@ export function Button({
   className,
   ...props
 }: React.ButtonHTMLAttributes<HTMLButtonElement> & {
-  variant?: "primary" | "secondary" | "ghost" | "danger" | "emerald";
-  size?: "sm" | "md" | "lg";
+  variant?: keyof typeof BUTTON_VARIANTS;
+  size?: keyof typeof BUTTON_SIZES;
 }) {
-  const variants = {
-    primary:
-      "bg-cyan-500 text-slate-950 font-semibold hover:bg-cyan-400 active:bg-cyan-600 shadow-sm shadow-cyan-500/20",
-    emerald:
-      "bg-emerald-500 text-slate-950 font-semibold hover:bg-emerald-400 active:bg-emerald-600 shadow-sm shadow-emerald-500/20",
-    secondary:
-      "border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] font-medium hover:opacity-90",
-    ghost:
-      "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] font-medium",
-    danger:
-      "bg-rose-500/15 text-rose-500 border border-rose-500/30 hover:bg-rose-500/25 font-medium",
-  };
-  const sizes = {
-    sm: "h-8 px-3 text-xs rounded-lg gap-1.5",
-    md: "h-10 px-4 text-sm rounded-xl gap-2",
-    lg: "h-11 px-5 text-sm rounded-xl gap-2",
-  };
-
   return (
     <button
-      className={cn(
-        "inline-flex items-center justify-center transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
-        variants[variant],
-        sizes[size],
-        className,
-      )}
+      className={buttonClassName(variant, size, className)}
       {...props}
     >
       {children}
@@ -152,10 +161,27 @@ export function Modal({
   children: ReactNode;
   maxWidth?: string;
 }) {
+  useEffect(() => {
+    if (!open) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open, onClose]);
+
   if (!open) return null;
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-xs p-0 sm:p-4 no-print"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();

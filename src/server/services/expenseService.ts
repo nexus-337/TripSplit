@@ -6,6 +6,7 @@ import {
   type UpdateExpenseInput,
 } from "@/contracts/schemas";
 import type {
+  ActivityLogMetadata,
   ExpenseCategory,
   SupportedCurrency,
   TripWorkspaceDTO,
@@ -14,14 +15,27 @@ import { convertMinorToBase, formatCurrency } from "@/domain/currency";
 import { evaluateMemberEligibility } from "@/domain/eligibility";
 import { computeExpenseSplits } from "@/domain/finance";
 import { getDb, schema } from "@/server/db";
+import { bumpTripVersions, recordActivity } from "./activityLogger";
+import { type AuthContext, type DbOrTx, requireTripAndMember } from "./authGuard";
 import { AppError } from "./errors";
-import {
-  type AuthContext,
-  bumpTripVersions,
-  loadTripWorkspaceDTO,
-  recordActivity,
-  requireTripAndMember,
-} from "./helpers";
+import { loadTripWorkspaceDTO } from "./tripLoader";
+
+async function loadMembersAndStops(tx: DbOrTx, tripId: string) {
+  const [tripMembers, tripStops] = await Promise.all([
+    tx
+      .select()
+      .from(schema.tripMembers)
+      .where(eq(schema.tripMembers.tripId, tripId)),
+    tx
+      .select({
+        id: schema.routeStops.id,
+        orderIndex: schema.routeStops.orderIndex,
+      })
+      .from(schema.routeStops)
+      .where(eq(schema.routeStops.tripId, tripId)),
+  ]);
+  return { tripMembers, tripStops };
+}
 
 function validateExpenseDomainInputs(params: {
   tripMembers: Array<typeof schema.tripMembers.$inferSelect>;
@@ -44,15 +58,6 @@ function validateExpenseDomainInputs(params: {
   if (!memberMap.has(input.paidByMemberId)) {
     throw new AppError(400, "INVALID_PAYER", "Payer must be a member of this trip");
   }
-  for (const p of input.participants) {
-    if (!memberMap.has(p.memberId)) {
-      throw new AppError(
-        400,
-        "INVALID_PARTICIPANT",
-        "All split participants must be members of this trip",
-      );
-    }
-  }
 
   const stopOrderById = new Map(tripStops.map((s) => [s.id, s.orderIndex]));
   let expenseStopOrderIndex: number | null = null;
@@ -68,16 +73,24 @@ function validateExpenseDomainInputs(params: {
     expenseStopOrderIndex = order;
   }
 
-  // Enforce Admin-only override if explicitly including an out-of-window member
-  for (const p of input.participants) {
-    const m = memberMap.get(p.memberId)!;
+  // Evaluate member eligibility once per participant and flag admin overrides
+  const participantsWithOverride = input.participants.map((p) => {
+    const member = memberMap.get(p.memberId);
+    if (!member) {
+      throw new AppError(
+        400,
+        "INVALID_PARTICIPANT",
+        "All split participants must be members of this trip",
+      );
+    }
+
     const eligibility = evaluateMemberEligibility(
       {
-        id: m.id,
-        joinedAt: m.joinedAt.toISOString(),
-        leftAt: m.leftAt ? m.leftAt.toISOString() : null,
-        entryStopId: m.entryStopId,
-        exitStopId: m.exitStopId,
+        id: member.id,
+        joinedAt: member.joinedAt.toISOString(),
+        leftAt: member.leftAt ? member.leftAt.toISOString() : null,
+        entryStopId: member.entryStopId,
+        exitStopId: member.exitStopId,
       },
       {
         incurredAt: input.incurredAt,
@@ -92,17 +105,24 @@ function validateExpenseDomainInputs(params: {
       throw new AppError(
         403,
         "ADMIN_OVERRIDE_REQUIRED",
-        `Only an active Trip Admin can explicitly include ${m.displayName} (${eligibility.reason === "JOINED_LATER" ? "joined later" : "left early"}).`,
+        `Only an active Trip Admin can explicitly include ${member.displayName} (${eligibility.reason === "JOINED_LATER" ? "joined later" : "left early"}).`,
       );
     }
-  }
+
+    return {
+      ...p,
+      isAdminOverride: !eligibility.eligible,
+    };
+  });
+
+  const fxRateMicros =
+    input.originalCurrency === tripBaseCurrency ? 1_000_000 : input.fxRateMicros;
 
   const amountMinor = convertMinorToBase({
     originalAmountMinor: input.originalAmountMinor,
     originalCurrency: input.originalCurrency,
     baseCurrency: tripBaseCurrency,
-    fxRateMicros:
-      input.originalCurrency === tripBaseCurrency ? 1_000_000 : input.fxRateMicros,
+    fxRateMicros,
   });
 
   if (amountMinor <= 0) {
@@ -120,35 +140,13 @@ function validateExpenseDomainInputs(params: {
     );
   }
 
-  let computedSplits;
   try {
-    computedSplits = computeExpenseSplits({
+    const computedSplits = computeExpenseSplits({
       totalAmountMinor: amountMinor,
       splitType: input.splitType,
-      participants: input.participants.map((p) => {
-        const m = memberMap.get(p.memberId)!;
-        const elig = evaluateMemberEligibility(
-          {
-            id: m.id,
-            joinedAt: m.joinedAt.toISOString(),
-            leftAt: m.leftAt ? m.leftAt.toISOString() : null,
-            entryStopId: m.entryStopId,
-            exitStopId: m.exitStopId,
-          },
-          {
-            incurredAt: input.incurredAt,
-            incurredPrecision: input.incurredPrecision,
-            timeZone: tripTimezone,
-            expenseStopOrderIndex,
-            stopOrderById,
-          },
-        );
-        return {
-          ...p,
-          isAdminOverride: !elig.eligible,
-        };
-      }),
+      participants: participantsWithOverride,
     });
+    return { amountMinor, fxRateMicros, computedSplits };
   } catch (err) {
     throw new AppError(
       400,
@@ -156,8 +154,33 @@ function validateExpenseDomainInputs(params: {
       err instanceof Error ? err.message : "Invalid expense split configuration",
     );
   }
+}
 
-  return { amountMinor, computedSplits };
+function buildExpenseActivityMetadata(params: {
+  event: "CREATED" | "UPDATED" | "DELETED";
+  expenseId: string;
+  title: string;
+  category: ExpenseCategory;
+  amountMinor: number;
+  createdByMemberId: string;
+  paidByMemberId: string;
+  paidByName: string;
+  splits: Array<{ memberId: string; shareAmountMinor: number }>;
+}): ActivityLogMetadata {
+  return {
+    kind: "EXPENSE",
+    event: params.event,
+    expenseId: params.expenseId,
+    title: params.title,
+    category: params.category,
+    amountMinor: params.amountMinor,
+    createdByMemberId: params.createdByMemberId,
+    paidByMemberId: params.paidByMemberId,
+    paidByName: params.paidByName,
+    splitByMember: Object.fromEntries(
+      params.splits.map((s) => [s.memberId, s.shareAmountMinor]),
+    ),
+  };
 }
 
 export async function createExpense(
@@ -183,22 +206,9 @@ export async function createExpense(
       );
     }
 
-    const [tripMembers, tripStops] = await Promise.all([
-      tx
-        .select()
-        .from(schema.tripMembers)
-        .where(eq(schema.tripMembers.tripId, tripId)),
-      tx
-        .select({
-          id: schema.routeStops.id,
-          orderIndex: schema.routeStops.orderIndex,
-        })
-        .from(schema.routeStops)
-        .where(eq(schema.routeStops.tripId, tripId)),
-    ]);
-
-    const baseCurrency = trip.baseCurrency as SupportedCurrency;
-    const { amountMinor, computedSplits } = validateExpenseDomainInputs({
+    const { tripMembers, tripStops } = await loadMembersAndStops(tx, tripId);
+    const baseCurrency = trip.baseCurrency;
+    const { amountMinor, fxRateMicros, computedSplits } = validateExpenseDomainInputs({
       tripMembers,
       tripStops,
       tripBaseCurrency: baseCurrency,
@@ -216,8 +226,7 @@ export async function createExpense(
         amountMinor,
         originalAmountMinor: input.originalAmountMinor,
         originalCurrency: input.originalCurrency,
-        fxRateMicros:
-          input.originalCurrency === baseCurrency ? 1_000_000 : input.fxRateMicros,
+        fxRateMicros,
         incurredAt: new Date(input.incurredAt),
         incurredPrecision: input.incurredPrecision,
         isAdvanceFixed: input.isAdvanceFixed,
@@ -242,9 +251,6 @@ export async function createExpense(
     const payerName =
       tripMembers.find((m) => m.id === input.paidByMemberId)?.displayName ??
       actor.displayName;
-    const splitByMember = Object.fromEntries(
-      computedSplits.map((s) => [s.memberId, s.shareAmountMinor]),
-    );
 
     await bumpTripVersions(tx, tripId);
     await recordActivity(tx, {
@@ -258,17 +264,17 @@ export async function createExpense(
         input.paidByMemberId,
         ...computedSplits.map((s) => s.memberId),
       ],
-      metadata: {
-        kind: "EXPENSE",
+      metadata: buildExpenseActivityMetadata({
         event: "CREATED",
         expenseId: created.id,
         title: input.title,
         category: input.category,
         amountMinor,
+        createdByMemberId: actor.id,
         paidByMemberId: input.paidByMemberId,
         paidByName: payerName,
-        splitByMember,
-      },
+        splits: computedSplits,
+      }),
     });
   });
 
@@ -328,22 +334,9 @@ export async function updateExpense(
       );
     }
 
-    const [tripMembers, tripStops] = await Promise.all([
-      tx
-        .select()
-        .from(schema.tripMembers)
-        .where(eq(schema.tripMembers.tripId, tripId)),
-      tx
-        .select({
-          id: schema.routeStops.id,
-          orderIndex: schema.routeStops.orderIndex,
-        })
-        .from(schema.routeStops)
-        .where(eq(schema.routeStops.tripId, tripId)),
-    ]);
-
-    const baseCurrency = trip.baseCurrency as SupportedCurrency;
-    const { amountMinor, computedSplits } = validateExpenseDomainInputs({
+    const { tripMembers, tripStops } = await loadMembersAndStops(tx, tripId);
+    const baseCurrency = trip.baseCurrency;
+    const { amountMinor, fxRateMicros, computedSplits } = validateExpenseDomainInputs({
       tripMembers,
       tripStops,
       tripBaseCurrency: baseCurrency,
@@ -360,8 +353,7 @@ export async function updateExpense(
         amountMinor,
         originalAmountMinor: input.originalAmountMinor,
         originalCurrency: input.originalCurrency,
-        fxRateMicros:
-          input.originalCurrency === baseCurrency ? 1_000_000 : input.fxRateMicros,
+        fxRateMicros,
         incurredAt: new Date(input.incurredAt),
         incurredPrecision: input.incurredPrecision,
         isAdvanceFixed: input.isAdvanceFixed,
@@ -409,9 +401,6 @@ export async function updateExpense(
     const payerName =
       tripMembers.find((m) => m.id === input.paidByMemberId)?.displayName ??
       actor.displayName;
-    const splitByMember = Object.fromEntries(
-      computedSplits.map((s) => [s.memberId, s.shareAmountMinor]),
-    );
 
     await bumpTripVersions(tx, tripId);
     await recordActivity(tx, {
@@ -428,17 +417,17 @@ export async function updateExpense(
         ...oldSplits.map((s) => s.memberId),
         ...computedSplits.map((s) => s.memberId),
       ],
-      metadata: {
-        kind: "EXPENSE",
+      metadata: buildExpenseActivityMetadata({
         event: "UPDATED",
         expenseId,
         title: input.title,
         category: input.category,
         amountMinor,
+        createdByMemberId: existing.createdByMemberId,
         paidByMemberId: input.paidByMemberId,
         paidByName: payerName,
-        splitByMember,
-      },
+        splits: computedSplits,
+      }),
     });
   });
 
@@ -508,9 +497,6 @@ export async function deleteExpense(
     const payerName =
       tripMembers.find((m) => m.id === existing.paidByMemberId)?.displayName ??
       actor.displayName;
-    const splitByMember = Object.fromEntries(
-      oldSplits.map((s) => [s.memberId, s.shareAmountMinor]),
-    );
 
     await tx.delete(schema.expenses).where(eq(schema.expenses.id, expenseId));
     await bumpTripVersions(tx, tripId);
@@ -526,17 +512,17 @@ export async function deleteExpense(
         existing.paidByMemberId,
         ...oldSplits.map((s) => s.memberId),
       ],
-      metadata: {
-        kind: "EXPENSE",
+      metadata: buildExpenseActivityMetadata({
         event: "DELETED",
         expenseId,
         title: existing.title,
-        category: existing.category as ExpenseCategory,
+        category: existing.category,
         amountMinor: existing.amountMinor,
+        createdByMemberId: existing.createdByMemberId,
         paidByMemberId: existing.paidByMemberId,
         paidByName: payerName,
-        splitByMember,
-      },
+        splits: oldSplits,
+      }),
     });
   });
 

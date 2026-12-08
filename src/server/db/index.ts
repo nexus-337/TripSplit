@@ -38,4 +38,12 @@ export function getDb(): TripSplitDb {
   return db;
 }
 
+export async function closeDb(): Promise<void> {
+  const db = globalThis.__tripsplitDb as
+    | (TripSplitDb & { $client?: { end?: () => Promise<void> } })
+    | undefined;
+  globalThis.__tripsplitDb = undefined;
+  await db?.$client?.end?.();
+}
+
 export { schema };

@@ -4,37 +4,33 @@ import {
   buildCookieOptions,
   DEMO_ACTOR_COOKIE_NAME,
   getDemoActorCookieMap,
+  signDemoActorMap,
   upsertBoundedDemoActorMap,
 } from "@/server/auth/session";
-import {
-  handleApiError,
-  parseJsonBody,
-  requireUuidParam,
-} from "@/server/http/routeHandler";
-import { verifyDemoSwitchMember } from "@/server/services/tripService";
+import { enforceDistributedRateLimit, getClientIp } from "@/server/http/rateLimit";
+import { parseJsonBody, withTripRoute } from "@/server/http/routeHandler";
+import { verifyDemoSwitchMember } from "@/server/services/memberService";
 
 export const dynamic = "force-dynamic";
 
-export async function POST(
-  request: Request,
-  context: { params: Promise<{ id: string }> },
-) {
-  try {
-    const { id } = await context.params;
-    requireUuidParam(id, "trip ID");
-    const { memberId } = await parseJsonBody(request, demoSwitchSchema);
-    const member = await verifyDemoSwitchMember(id, memberId);
-    const existingMap = await getDemoActorCookieMap();
-    const updatedMap = upsertBoundedDemoActorMap(existingMap, id, member.id);
+export const POST = withTripRoute(async ({ request, params, auth }) => {
+  await enforceDistributedRateLimit({
+    key: `demo-switch:${getClientIp(request)}:${params.id}`,
+    limit: 30,
+    windowMs: 60_000,
+    message: "Too many demo role switches. Please wait a moment.",
+  });
 
-    const res = NextResponse.json({ member });
-    res.cookies.set(
-      DEMO_ACTOR_COOKIE_NAME,
-      JSON.stringify(updatedMap),
-      buildCookieOptions(60 * 60 * 24 * 7),
-    );
-    return res;
-  } catch (err) {
-    return handleApiError(err);
-  }
-}
+  const { memberId } = await parseJsonBody(request, demoSwitchSchema);
+  const member = await verifyDemoSwitchMember(params.id, memberId, auth);
+  const existingMap = await getDemoActorCookieMap();
+  const updatedMap = upsertBoundedDemoActorMap(existingMap, params.id, member.id);
+
+  const res = NextResponse.json({ member });
+  res.cookies.set(
+    DEMO_ACTOR_COOKIE_NAME,
+    signDemoActorMap(updatedMap),
+    buildCookieOptions(60 * 60 * 24 * 7),
+  );
+  return res;
+});

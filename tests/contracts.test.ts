@@ -8,6 +8,8 @@ import {
   recordSettlementSchema,
   recoverSessionSchema,
   sendTripMessageSchema,
+  syncQuerySchema,
+  updateStopSchema,
   updateTripSchema,
 } from "../src/contracts/schemas";
 
@@ -56,7 +58,7 @@ describe("API request Zod contracts", () => {
     ).toBe(true);
   });
 
-  it("enforces PostgreSQL 32-bit safe upper bounds on money and FX rates", () => {
+  it("enforces PostgreSQL 64-bit safe upper bounds on money and FX rates", () => {
     const tooLargeMoney = MAX_MONEY_MINOR + 1;
     expect(
       createTripSchema.safeParse({
@@ -195,5 +197,51 @@ describe("API request Zod contracts", () => {
         ],
       }).success,
     ).toBe(false);
+  });
+
+  it("rejects nonexistent calendar dates, half-coords, inverted stop schedules, and invalid sync versions", () => {
+    expect(
+      createTripSchema.safeParse({
+        name: "Bad Dates",
+        origin: "Delhi",
+        destination: "Jaipur",
+        startDate: "2026-02-31",
+        endDate: "2026-03-02",
+        creatorName: "Aman",
+      }).success,
+    ).toBe(false);
+
+    expect(
+      createTripSchema.safeParse({
+        name: "Half Coords",
+        origin: "Delhi",
+        originLat: 28.61,
+        destination: "Jaipur",
+        startDate: "2026-12-05",
+        endDate: "2026-12-10",
+        creatorName: "Aman",
+      }).success,
+    ).toBe(false);
+
+    expect(
+      createStopSchema.safeParse({
+        name: "Jaipur",
+        expectedRouteVersion: 1,
+        arrivalAt: "2026-12-03T14:00:00.000Z",
+        departureAt: "2026-12-03T10:00:00.000Z",
+      }).success,
+    ).toBe(false);
+
+    expect(
+      updateStopSchema.safeParse({
+        expectedVersion: 1,
+        lat: 26.9,
+      }).success,
+    ).toBe(false);
+
+    expect(syncQuerySchema.parse({}).since).toBe(0);
+    expect(syncQuerySchema.parse({ since: "12" }).since).toBe(12);
+    expect(syncQuerySchema.safeParse({ since: "abc" }).success).toBe(false);
+    expect(syncQuerySchema.safeParse({ since: "-1" }).success).toBe(false);
   });
 });

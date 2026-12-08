@@ -8,11 +8,14 @@ import {
   hashSecretLoginCode,
   MAX_DEMO_ACTOR_COOKIE_ENTRIES,
   normalizeSecretLoginCode,
+  parseSignedDemoActorMap,
+  signDemoActorMap,
   upsertBoundedDemoActorMap,
   verifySessionToken,
 } from "../src/server/auth/session";
 import { enforceRateLimit, getClientIp } from "../src/server/http/rateLimit";
 import {
+  assertSameOrigin,
   handleApiError,
   parseJsonBody,
   requireUuidParam,
@@ -85,8 +88,21 @@ describe("server security & hardening utilities", () => {
 
     const encrypted = encryptSecretLoginCode(code);
     expect(encrypted).not.toContain(code);
+    expect(encrypted.startsWith("v2.")).toBe(true);
     expect(decryptSecretLoginCode(encrypted)).toBe(code);
+    expect(() => decryptSecretLoginCode("v2.AA.AA.AA")).toThrow();
     expect(hashSecretLoginCode(compact)).toBe(hashSecretLoginCode(code));
+
+    const signedCookie = signDemoActorMap({
+      "11111111-1111-4111-8111-111111111111": "22222222-2222-4222-8222-222222222222",
+    });
+    expect(parseSignedDemoActorMap(signedCookie)).toEqual({
+      "11111111-1111-4111-8111-111111111111": "22222222-2222-4222-8222-222222222222",
+    });
+    expect(parseSignedDemoActorMap(`${signedCookie}x`)).toEqual({});
+    expect(
+      parseSignedDemoActorMap('{"11111111-1111-4111-8111-111111111111":"22222222-2222-4222-8222-222222222222"}'),
+    ).toEqual({});
   });
 
   it("verifies expiring versioned session tokens, client IP extraction, and JSON Content-Type", async () => {
@@ -98,20 +114,35 @@ describe("server security & hardening utilities", () => {
     expect(verifySessionToken(createSessionToken("user-123", 1, -10))).toBeNull();
     expect(verifySessionToken(`${token}tampered`)).toBeNull();
 
-    const spoofedReq = new Request("http://localhost/api/test", {
-      headers: {
-        "x-forwarded-for": "1.2.3.4, 198.51.100.22",
-      },
-    });
-    expect(getClientIp(spoofedReq)).toBe("198.51.100.22");
+    const prevPlatform = process.env.TRUSTED_PROXY_PLATFORM;
+    try {
+      delete process.env.TRUSTED_PROXY_PLATFORM;
+      const untrustedVercelHeader = new Request("http://localhost/api/test", {
+        headers: {
+          "x-forwarded-for": "1.2.3.4, 198.51.100.22",
+          "x-vercel-forwarded-for": "203.0.113.9",
+        },
+      });
+      expect(getClientIp(untrustedVercelHeader)).toBe("198.51.100.22");
 
-    const vercelReq = new Request("http://localhost/api/test", {
-      headers: {
-        "x-forwarded-for": "1.2.3.4",
-        "x-vercel-forwarded-for": "203.0.113.9",
-      },
-    });
-    expect(getClientIp(vercelReq)).toBe("203.0.113.9");
+      process.env.TRUSTED_PROXY_PLATFORM = "vercel";
+      expect(getClientIp(untrustedVercelHeader)).toBe("203.0.113.9");
+    } finally {
+      if (prevPlatform === undefined) delete process.env.TRUSTED_PROXY_PLATFORM;
+      else process.env.TRUSTED_PROXY_PLATFORM = prevPlatform;
+    }
+
+    expect(() =>
+      assertSameOrigin(
+        new Request("https://tripsplit.app/api/trips", {
+          method: "POST",
+          headers: {
+            host: "tripsplit.app",
+            origin: "https://evil.tripsplit.app",
+          },
+        }),
+      ),
+    ).toThrow();
 
     const badContentReq = new Request("http://localhost/api/test", {
       method: "POST",

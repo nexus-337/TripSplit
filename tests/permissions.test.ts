@@ -128,7 +128,10 @@ describe("permissions domain (RBAC & lifecycle overrides)", () => {
     });
     expect(closedCreator.canAddEditRoute).toBe(false);
     expect(closedCreator.canCreateExpense).toBe(false);
-    expect(closedCreator.canEditTripSettings).toBe(true);
+    expect(closedCreator.canToggleTripStatus).toBe(true);
+    expect(closedCreator.canEditTripSettings).toBe(false);
+    expect(closedCreator.canEditPermissionsPolicy).toBe(false);
+    expect(closedCreator.canManageMembers).toBe(false);
     expect(
       closedCreator.canRecordSettlement({ fromMemberId: "karan", toMemberId: "aman" }),
     ).toBe(true);

@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { ArrowLeft, Calendar, MapPin, Users } from "lucide-react";
 import { apiClient, clearCachedTrips } from "@/frontend/lib/api-client";
 import { ThemeToggle } from "./ThemeToggle";
-import { Badge, Button, Card, Input } from "./ui/Primitives";
+import { Badge, Button, buttonClassName, Card, Input } from "./ui/Primitives";
 
 export function JoinTripView({ inviteCode }: { inviteCode: string }) {
   const router = useRouter();
@@ -81,8 +81,8 @@ export function JoinTripView({ inviteCode }: { inviteCode: string }) {
           ) : error && !preview ? (
             <div className="py-6 text-center">
               <p className="text-sm text-rose-400 mb-4">{error}</p>
-              <Link href="/">
-                <Button variant="secondary">Back to TripSplit</Button>
+              <Link href="/" className={buttonClassName("secondary", "md")}>
+                Back to TripSplit
               </Link>
             </div>
           ) : preview ? (

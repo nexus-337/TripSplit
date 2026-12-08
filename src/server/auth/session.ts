@@ -38,11 +38,37 @@ function getSecret(): string {
   return "dev-only-tripsplit-fallback-secret-change-me";
 }
 
-function getEncryptionKey(): Buffer {
+function deriveSubkey(info: string): Buffer {
+  return Buffer.from(
+    crypto.hkdfSync("sha256", Buffer.from(getSecret(), "utf8"), Buffer.alloc(0), info, 32),
+  );
+}
+
+function getLegacyEncryptionKey(): Buffer {
   return crypto
     .createHash("sha256")
     .update(`tripsplit-secret-code-aes256:${getSecret()}`)
     .digest();
+}
+
+function signWithSubkey(value: string, info: string): string {
+  return crypto
+    .createHmac("sha256", deriveSubkey(info))
+    .update(value)
+    .digest("hex");
+}
+
+function verifyWithSubkey(token: string, info: string): string | null {
+  const dotIdx = token.lastIndexOf(".");
+  if (dotIdx <= 0) return null;
+  const payload = token.slice(0, dotIdx);
+  const sig = token.slice(dotIdx + 1);
+  const expected = signWithSubkey(payload, info);
+  const sigBuf = Buffer.from(sig, "utf8");
+  const expBuf = Buffer.from(expected, "utf8");
+  if (sigBuf.length !== expBuf.length) return null;
+  if (!crypto.timingSafeEqual(sigBuf, expBuf)) return null;
+  return payload;
 }
 
 function signValue(value: string): string {
@@ -63,25 +89,41 @@ export function hashSecretLoginCode(rawCode: string): string {
 export function encryptSecretLoginCode(rawCode: string): string {
   const normalized = normalizeSecretLoginCode(rawCode);
   const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv("aes-256-gcm", getEncryptionKey(), iv);
+  const key = deriveSubkey("tripsplit-secret-code-aes256-v2");
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
   const encrypted = Buffer.concat([
     cipher.update(normalized, "utf8"),
     cipher.final(),
   ]);
   const tag = cipher.getAuthTag();
-  return `${iv.toString("base64url")}.${tag.toString("base64url")}.${encrypted.toString("base64url")}`;
+  return `v2.${iv.toString("base64url")}.${tag.toString("base64url")}.${encrypted.toString("base64url")}`;
 }
 
 export function decryptSecretLoginCode(packed: string): string {
   const parts = packed.split(".");
-  if (parts.length !== 3) {
+  let key: Buffer;
+  let ivB64: string;
+  let tagB64: string;
+  let dataB64: string;
+
+  if (parts.length === 4 && parts[0] === "v2") {
+    [, ivB64, tagB64, dataB64] = parts;
+    key = deriveSubkey("tripsplit-secret-code-aes256-v2");
+  } else if (parts.length === 3) {
+    [ivB64, tagB64, dataB64] = parts;
+    key = getLegacyEncryptionKey();
+  } else {
     throw new Error("Invalid encrypted secret code format");
   }
-  const [ivB64, tagB64, dataB64] = parts;
+
   const iv = Buffer.from(ivB64, "base64url");
   const tag = Buffer.from(tagB64, "base64url");
   const data = Buffer.from(dataB64, "base64url");
-  const decipher = crypto.createDecipheriv("aes-256-gcm", getEncryptionKey(), iv);
+  if (iv.length !== 12 || tag.length !== 16) {
+    throw new Error("Invalid AES-GCM IV or authentication tag length");
+  }
+
+  const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
   decipher.setAuthTag(tag);
   const decrypted = Buffer.concat([decipher.update(data), decipher.final()]);
   return decrypted.toString("utf8");
@@ -168,12 +210,21 @@ export async function getSessionUserId(): Promise<string | null> {
   return auth?.userId ?? null;
 }
 
-export async function getDemoActorCookieMap(): Promise<Record<string, string>> {
-  const store = await cookies();
-  const raw = store.get(DEMO_ACTOR_COOKIE_NAME)?.value;
+export function signDemoActorMap(map: Record<string, string>): string {
+  const encoded = Buffer.from(JSON.stringify(map), "utf8").toString("base64url");
+  return `${encoded}.${signWithSubkey(encoded, "tripsplit-demo-actor-hmac-v2")}`;
+}
+
+export function parseSignedDemoActorMap(
+  raw: string | undefined,
+): Record<string, string> {
   if (!raw) return {};
+  const verifiedPayload = verifyWithSubkey(raw, "tripsplit-demo-actor-hmac-v2");
+  if (!verifiedPayload) return {};
   try {
-    const parsed = JSON.parse(raw);
+    const parsed = JSON.parse(
+      Buffer.from(verifiedPayload, "base64url").toString("utf8"),
+    );
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       const sanitized: Record<string, string> = {};
       for (const [tripId, memberId] of Object.entries(
@@ -189,6 +240,11 @@ export async function getDemoActorCookieMap(): Promise<Record<string, string>> {
     return {};
   }
   return {};
+}
+
+export async function getDemoActorCookieMap(): Promise<Record<string, string>> {
+  const store = await cookies();
+  return parseSignedDemoActorMap(store.get(DEMO_ACTOR_COOKIE_NAME)?.value);
 }
 
 /**

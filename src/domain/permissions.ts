@@ -54,6 +54,7 @@ export function resolvePermissionsPolicy(
 export interface EvaluatedTripPermissions {
   isEffectiveAdmin: boolean;
   isCreator: boolean;
+  canToggleTripStatus: boolean;
   canEditTripSettings: boolean;
   canEditPermissionsPolicy: boolean;
   canManageMembers: boolean;
@@ -105,6 +106,7 @@ export function evaluateTripPermissions(params: {
     return {
       isEffectiveAdmin: false,
       isCreator: false,
+      canToggleTripStatus: false,
       canEditTripSettings: false,
       canEditPermissionsPolicy: false,
       canManageMembers: false,
@@ -129,9 +131,10 @@ export function evaluateTripPermissions(params: {
   return {
     isEffectiveAdmin,
     isCreator: member.isCreator,
-    canEditTripSettings: isEffectiveAdmin,
-    canEditPermissionsPolicy: member.isCreator && isMemberActive,
-    canManageMembers: isEffectiveAdmin,
+    canToggleTripStatus: isEffectiveAdmin,
+    canEditTripSettings: isTripActive && isEffectiveAdmin,
+    canEditPermissionsPolicy: isTripActive && member.isCreator && isMemberActive,
+    canManageMembers: isTripActive && isEffectiveAdmin,
     canAddEditRoute:
       isTripActive &&
       isMemberActive &&

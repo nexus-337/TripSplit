@@ -255,6 +255,7 @@ export interface ActivityLogMetadata {
   title?: string;
   category?: ExpenseCategory;
   amountMinor: number;
+  createdByMemberId?: string;
   paidByMemberId?: string;
   paidByName?: string;
   splitByMember?: Record<string, number>;

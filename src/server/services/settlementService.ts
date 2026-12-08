@@ -4,15 +4,10 @@ import type { AnalyticsDTO, TripWorkspaceDTO } from "@/contracts/types";
 import { formatCurrency, minorToMajorString } from "@/domain/currency";
 import { computeTripAnalytics } from "@/domain/finance";
 import { getDb, schema } from "@/server/db";
+import { bumpTripVersions, recordActivity } from "./activityLogger";
+import { type AuthContext, requireTripAndMember } from "./authGuard";
 import { AppError } from "./errors";
-import {
-  type AuthContext,
-  bumpTripVersions,
-  loadTripFinancialSnapshot,
-  loadTripWorkspaceDTO,
-  recordActivity,
-  requireTripAndMember,
-} from "./helpers";
+import { loadTripFinancialSnapshot, loadTripWorkspaceDTO } from "./tripLoader";
 
 export async function getTripAnalytics(
   tripId: string,
@@ -114,9 +109,7 @@ export async function recordSettlementPayment(
       .onConflictDoNothing()
       .returning();
 
-    if (!created) {
-      return;
-    }
+    if (!created) return;
 
     await bumpTripVersions(tx, tripId);
     await recordActivity(tx, {
@@ -124,7 +117,7 @@ export async function recordSettlementPayment(
       actorMemberId: actor.id,
       actorName: actor.displayName,
       action: "SETTLEMENT_RECORDED",
-      summary: `${fromMember.displayName} settled ${formatCurrency(input.amountMinor, trip.baseCurrency as AnalyticsDTO["baseCurrency"])} to ${toMember.displayName}`,
+      summary: `${fromMember.displayName} settled ${formatCurrency(input.amountMinor, trip.baseCurrency)} to ${toMember.displayName}`,
       involvedMemberIds: [actor.id, input.fromMemberId, input.toMemberId],
       metadata: {
         kind: "SETTLEMENT",
@@ -223,7 +216,7 @@ export async function voidSettlementPayment(
       actorMemberId: actor.id,
       actorName: actor.displayName,
       action: "SETTLEMENT_VOIDED",
-      summary: `${actor.displayName} reversed a recorded settlement of ${formatCurrency(payment.amountMinor, trip.baseCurrency as AnalyticsDTO["baseCurrency"])}`,
+      summary: `${actor.displayName} reversed a recorded settlement of ${formatCurrency(payment.amountMinor, trip.baseCurrency)}`,
       involvedMemberIds: [actor.id, payment.fromMemberId, payment.toMemberId],
       metadata: {
         kind: "SETTLEMENT",

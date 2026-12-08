@@ -6,48 +6,33 @@ import {
   EXPENSE_CATEGORIES,
   type ExpenseCategory,
   type ExpenseDTO,
-  type TripWorkspaceDTO,
 } from "@/contracts/types";
 import { formatCurrency } from "@/domain/currency";
 import { getTripDayNumber } from "@/domain/eligibility";
-import { evaluateTripPermissions } from "@/domain/permissions";
-import {
-  apiClient,
-  ApiClientError,
-  broadcastTripUpdate,
-} from "@/frontend/lib/api-client";
+import { useTripMutation } from "@/frontend/hooks/useTripMutation";
+import { apiClient } from "@/frontend/lib/api-client";
+import { formatShortDateTime } from "@/frontend/lib/format";
+import { useTripWorkspace } from "@/frontend/lib/TripWorkspaceContext";
 import { CATEGORY_META, CategoryIcon } from "../TravelModeBadge";
-import { Badge, Button, Card, EmptyState, Input } from "../ui/Primitives";
+import { Badge, Button, Card, EmptyState, Input, Modal } from "../ui/Primitives";
 
 export function ExpensesTab({
-  workspace,
   onOpenNewExpense,
   onEditExpense,
-  onWorkspaceUpdated,
-  onRefreshLatest,
-  onNotify,
 }: {
-  workspace: TripWorkspaceDTO;
   onOpenNewExpense: () => void;
   onEditExpense: (expense: ExpenseDTO) => void;
-  onWorkspaceUpdated: (next: TripWorkspaceDTO) => void;
-  onRefreshLatest: () => Promise<void>;
-  onNotify: (msg: string, tone?: "info" | "error") => void;
 }) {
-  const { trip, members, stops, expenses, currentMember } = workspace;
-
-  const perms = evaluateTripPermissions({
-    tripStatus: trip.status,
-    preset: trip.permissionPreset,
-    policy: trip.permissionsPolicy,
-    member: currentMember,
-  });
+  const { workspace, permissions } = useTripWorkspace();
+  const { trip, members, stops, expenses } = workspace;
+  const { busyKey, runMutation } = useTripMutation();
 
   const [categoryFilter, setCategoryFilter] = useState<ExpenseCategory | "ALL">(
     "ALL",
   );
   const [searchQuery, setSearchQuery] = useState("");
-  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [confirmDeleteExpense, setConfirmDeleteExpense] =
+    useState<ExpenseDTO | null>(null);
 
   const memberNameMap = useMemo(
     () => new Map(members.map((m) => [m.id, m.displayName])),
@@ -87,24 +72,17 @@ export function ExpensesTab({
     });
   }, [expenses, categoryFilter, searchQuery, memberNameMap, stopNameMap]);
 
-  async function handleDelete(exp: ExpenseDTO) {
-    setDeletingId(exp.id);
-    try {
-      const next = await apiClient.deleteExpense(trip.id, exp.id);
-      broadcastTripUpdate(trip.id, next.trip.eventVersion);
-      onWorkspaceUpdated(next);
-      onNotify(`Deleted "${exp.title}"`);
-    } catch (err) {
-      if (err instanceof ApiClientError && err.status === 409) {
-        await onRefreshLatest();
-      }
-      onNotify(
-        err instanceof Error ? err.message : "Could not delete expense",
-        "error",
-      );
-    } finally {
-      setDeletingId(null);
-    }
+  function handleConfirmDelete() {
+    if (!confirmDeleteExpense) return;
+    const target = confirmDeleteExpense;
+    void runMutation({
+      key: target.id,
+      action: () => apiClient.deleteExpense(trip.id, target.id),
+      successMessage: `Deleted "${target.title}"`,
+      errorFallback: "Could not delete expense",
+      refreshOnConflict: true,
+      onSuccess: () => setConfirmDeleteExpense(null),
+    });
   }
 
   const filteredTotal = filtered.reduce((sum, e) => sum + e.amountMinor, 0);
@@ -132,7 +110,7 @@ export function ExpensesTab({
               className="pl-8 h-9 text-xs"
             />
           </div>
-          {perms.canCreateExpense && (
+          {permissions.canCreateExpense && (
             <Button size="sm" onClick={onOpenNewExpense}>
               <Plus className="h-3.5 w-3.5" />
               Add Expense
@@ -148,7 +126,7 @@ export function ExpensesTab({
           onClick={() => setCategoryFilter("ALL")}
           className={`rounded-full border px-3 py-1 text-xs font-medium cursor-pointer ${
             categoryFilter === "ALL"
-              ? "border-cyan-400 bg-cyan-500/15 text-cyan-300"
+              ? "border-cyan-400 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300"
               : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
           }`}
         >
@@ -161,7 +139,7 @@ export function ExpensesTab({
             onClick={() => setCategoryFilter(cat)}
             className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium cursor-pointer ${
               categoryFilter === cat
-                ? "border-cyan-400 bg-cyan-500/15 text-cyan-300"
+                ? "border-cyan-400 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300"
                 : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
             }`}
           >
@@ -186,7 +164,7 @@ export function ExpensesTab({
               : "Try clearing your category filter or search query."
           }
           action={
-            perms.canCreateExpense && expenses.length === 0 ? (
+            permissions.canCreateExpense && expenses.length === 0 ? (
               <Button onClick={onOpenNewExpense}>
                 <Plus className="h-4 w-4" />
                 Add First Expense
@@ -207,8 +185,8 @@ export function ExpensesTab({
               trip.startDate,
               trip.timezone,
             );
-            const canEdit = perms.canEditExpense(exp);
-            const canDelete = perms.canDeleteExpense(exp);
+            const canEdit = permissions.canEditExpense(exp);
+            const canDelete = permissions.canDeleteExpense(exp);
             const hasOverride = exp.splits.some((s) => s.isAdminOverride);
 
             return (
@@ -242,13 +220,8 @@ export function ExpensesTab({
                           {payerName}
                         </strong>{" "}
                         ·{" "}
-                        {new Date(exp.incurredAt).toLocaleString("en-IN", {
-                          day: "numeric",
-                          month: "short",
-                          ...(exp.incurredPrecision === "TIMESTAMP"
-                            ? { hour: "2-digit", minute: "2-digit" }
-                            : {}),
-                          timeZone: trip.timezone,
+                        {formatShortDateTime(exp.incurredAt, trip.timezone, {
+                          includeTime: exp.incurredPrecision === "TIMESTAMP",
                         })}{" "}
                         · Split: {exp.splitType}
                       </div>
@@ -259,13 +232,16 @@ export function ExpensesTab({
                             key={sp.id}
                             className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-mono-num ${
                               sp.isAdminOverride
-                                ? "border-amber-500/35 bg-amber-500/10 text-amber-300"
+                                ? "border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300"
                                 : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-muted)]"
                             }`}
                           >
                             {memberNameMap.get(sp.memberId) ?? "Member"}:{" "}
                             <strong className="text-[var(--text-primary)]">
-                              {formatCurrency(sp.shareAmountMinor, trip.baseCurrency)}
+                              {formatCurrency(
+                                sp.shareAmountMinor,
+                                trip.baseCurrency,
+                              )}
                             </strong>
                           </span>
                         ))}
@@ -285,7 +261,7 @@ export function ExpensesTab({
                         {formatCurrency(exp.amountMinor, trip.baseCurrency)}
                       </div>
                       {exp.originalCurrency !== trip.baseCurrency && (
-                        <div className="text-[11px] font-mono-num text-cyan-400">
+                        <div className="text-[11px] font-mono-num text-cyan-600 dark:text-cyan-400">
                           Orig:{" "}
                           {formatCurrency(
                             exp.originalAmountMinor,
@@ -310,10 +286,10 @@ export function ExpensesTab({
                         {canDelete && (
                           <button
                             type="button"
-                            disabled={deletingId === exp.id}
-                            onClick={() => handleDelete(exp)}
+                            disabled={busyKey === exp.id}
+                            onClick={() => setConfirmDeleteExpense(exp)}
                             title="Delete expense"
-                            className="rounded-lg border border-[var(--border-subtle)] p-2 text-rose-400 hover:bg-rose-500/10 disabled:opacity-40 cursor-pointer"
+                            className="rounded-lg border border-[var(--border-subtle)] p-2 text-rose-500 dark:text-rose-400 hover:bg-rose-500/10 disabled:opacity-40 cursor-pointer"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -327,6 +303,48 @@ export function ExpensesTab({
           })}
         </div>
       )}
+
+      <Modal
+        open={Boolean(confirmDeleteExpense)}
+        onClose={() => setConfirmDeleteExpense(null)}
+        title={`Delete "${confirmDeleteExpense?.title ?? "Expense"}"?`}
+        subtitle="Member balances and settlement suggestions will recalculate automatically."
+        maxWidth="max-w-md"
+      >
+        {confirmDeleteExpense && (
+          <div className="space-y-4">
+            <p className="text-xs text-[var(--text-muted)]">
+              This will permanently remove the{" "}
+              <strong className="font-mono-num text-[var(--text-primary)]">
+                {formatCurrency(
+                  confirmDeleteExpense.amountMinor,
+                  trip.baseCurrency,
+                )}
+              </strong>{" "}
+              expense and its split records from the trip ledger.
+            </p>
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => setConfirmDeleteExpense(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="danger"
+                disabled={busyKey === confirmDeleteExpense.id}
+                onClick={handleConfirmDelete}
+              >
+                {busyKey === confirmDeleteExpense.id
+                  ? "Deleting..."
+                  : "Delete Expense"}
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

@@ -1,28 +1,15 @@
 import { NextResponse } from "next/server";
 import { updateLegSchema } from "@/contracts/schemas";
-import {
-  handleApiError,
-  parseJsonBody,
-  readAuthContext,
-  requireUuidParam,
-} from "@/server/http/routeHandler";
-import { updateLeg } from "@/server/services/routeService";
+import { parseJsonBody, withTripRoute } from "@/server/http/routeHandler";
+import { updateLeg } from "@/server/services/legService";
 
 export const dynamic = "force-dynamic";
 
-export async function PATCH(
-  request: Request,
-  context: { params: Promise<{ id: string; legId: string }> },
-) {
-  try {
-    const { id, legId } = await context.params;
-    requireUuidParam(id, "trip ID");
-    requireUuidParam(legId, "leg ID");
-    const auth = await readAuthContext(request, id);
+export const PATCH = withTripRoute<{ id: string; legId: string }>(
+  async ({ request, params, auth }) => {
     const input = await parseJsonBody(request, updateLegSchema);
-    const workspace = await updateLeg(id, legId, input, auth);
+    const workspace = await updateLeg(params.id, params.legId, input, auth);
     return NextResponse.json(workspace);
-  } catch (err) {
-    return handleApiError(err);
-  }
-}
+  },
+  ["legId"],
+);

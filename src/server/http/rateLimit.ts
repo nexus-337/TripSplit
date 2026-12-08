@@ -1,4 +1,4 @@
-import { sql } from "drizzle-orm";
+import { lt, sql } from "drizzle-orm";
 import { getDb, schema } from "@/server/db";
 import { AppError } from "@/server/services/errors";
 
@@ -9,37 +9,53 @@ interface RateBucket {
 
 const buckets = new Map<string, RateBucket>();
 const MAX_BUCKETS = 5_000;
+let distributedOpsCount = 0;
+let lastDistributedCleanupAtMs = 0;
+const CLEANUP_INTERVAL_MS = 5 * 60_000;
+
+function extractRightmostHeaderIp(headerVal: string | null): string | null {
+  if (!headerVal) return null;
+  const parts = headerVal
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return parts.at(-1) ?? null;
+}
 
 /**
- * Extracts client IP preferring platform-injected proxy headers over client-spoofable
- * leftmost X-Forwarded-For entries (uses rightmost hop on X-Forwarded-For fallback).
+ * Extracts client IP respecting `TRUSTED_PROXY_PLATFORM` (`vercel`, `cloudflare`,
+ * `nginx`/`reverse-proxy`, `forwarded`, `none`) to prevent untrusted proxy-header spoofing.
  */
 export function getClientIp(request: Request): string {
-  const vercelForwarded = request.headers.get("x-vercel-forwarded-for");
-  if (vercelForwarded) {
-    const parts = vercelForwarded
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const ip = parts.at(-1);
-    if (ip) return ip;
+  const platform =
+    process.env.TRUSTED_PROXY_PLATFORM?.trim().toLowerCase() ||
+    (process.env.VERCEL === "1" ? "vercel" : "forwarded");
+
+  if (platform === "none") {
+    return "unknown";
   }
 
-  const cfIp = request.headers.get("cf-connecting-ip")?.trim();
-  if (cfIp) return cfIp;
-
-  const realIp = request.headers.get("x-real-ip")?.trim();
-  if (realIp) return realIp;
-
-  const forwarded = request.headers.get("x-forwarded-for");
-  if (forwarded) {
-    const parts = forwarded
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const rightmost = parts.at(-1);
-    if (rightmost) return rightmost;
+  if (platform === "vercel") {
+    const vercelIp = extractRightmostHeaderIp(
+      request.headers.get("x-vercel-forwarded-for"),
+    );
+    if (vercelIp) return vercelIp;
   }
+
+  if (platform === "cloudflare") {
+    const cfIp = request.headers.get("cf-connecting-ip")?.trim();
+    if (cfIp) return cfIp;
+  }
+
+  if (platform === "nginx" || platform === "reverse-proxy") {
+    const realIp = request.headers.get("x-real-ip")?.trim();
+    if (realIp) return realIp;
+  }
+
+  const forwarded = extractRightmostHeaderIp(
+    request.headers.get("x-forwarded-for"),
+  );
+  if (forwarded) return forwarded;
 
   return "unknown";
 }
@@ -88,7 +104,7 @@ export function enforceRateLimit(params: {
 
 /**
  * Distributed PostgreSQL-backed rate limiter safe across serverless cold starts and instances.
- * Falls back to in-memory limiting only if DATABASE_URL is unconfigured.
+ * Falls back to in-memory limiting when `DATABASE_URL` is unconfigured.
  */
 export async function enforceDistributedRateLimit(params: {
   key: string;
@@ -96,13 +112,12 @@ export async function enforceDistributedRateLimit(params: {
   windowMs: number;
   message?: string;
 }): Promise<void> {
-  const { key, limit, windowMs, message } = params;
-  enforceRateLimit(params);
-
   if (!process.env.DATABASE_URL?.trim()) {
+    enforceRateLimit(params);
     return;
   }
 
+  const { key, limit, windowMs, message } = params;
   const db = getDb();
   const nextResetAt = new Date(Date.now() + windowMs);
 
@@ -117,13 +132,26 @@ export async function enforceDistributedRateLimit(params: {
       target: schema.rateLimits.key,
       set: {
         count: sql`CASE WHEN ${schema.rateLimits.resetAt} <= NOW() THEN 1 ELSE ${schema.rateLimits.count} + 1 END`,
-        resetAt: sql`CASE WHEN ${schema.rateLimits.resetAt} <= NOW() THEN ${nextResetAt} ELSE ${schema.rateLimits.resetAt} END`,
+        resetAt: sql`CASE WHEN ${schema.rateLimits.resetAt} <= NOW() THEN ${nextResetAt.toISOString()}::timestamptz ELSE ${schema.rateLimits.resetAt} END`,
       },
     })
     .returning({
       count: schema.rateLimits.count,
       resetAt: schema.rateLimits.resetAt,
     });
+
+  distributedOpsCount += 1;
+  const nowMs = Date.now();
+  if (
+    distributedOpsCount % 100 === 0 ||
+    nowMs - lastDistributedCleanupAtMs >= CLEANUP_INTERVAL_MS
+  ) {
+    lastDistributedCleanupAtMs = nowMs;
+    void db
+      .delete(schema.rateLimits)
+      .where(lt(schema.rateLimits.resetAt, new Date(nowMs)))
+      .catch(() => {});
+  }
 
   if (row && row.count > limit) {
     const retryAfterSec = Math.max(

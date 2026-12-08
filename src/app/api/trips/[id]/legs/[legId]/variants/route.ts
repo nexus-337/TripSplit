@@ -1,28 +1,15 @@
 import { NextResponse } from "next/server";
 import { upsertLegVariantSchema } from "@/contracts/schemas";
-import {
-  handleApiError,
-  parseJsonBody,
-  readAuthContext,
-  requireUuidParam,
-} from "@/server/http/routeHandler";
-import { upsertLegVariant } from "@/server/services/routeService";
+import { parseJsonBody, withTripRoute } from "@/server/http/routeHandler";
+import { upsertLegVariant } from "@/server/services/legService";
 
 export const dynamic = "force-dynamic";
 
-export async function POST(
-  request: Request,
-  context: { params: Promise<{ id: string; legId: string }> },
-) {
-  try {
-    const { id, legId } = await context.params;
-    requireUuidParam(id, "trip ID");
-    requireUuidParam(legId, "leg ID");
-    const auth = await readAuthContext(request, id);
+export const POST = withTripRoute<{ id: string; legId: string }>(
+  async ({ request, params, auth }) => {
     const input = await parseJsonBody(request, upsertLegVariantSchema);
-    const workspace = await upsertLegVariant(id, legId, input, auth);
+    const workspace = await upsertLegVariant(params.id, params.legId, input, auth);
     return NextResponse.json(workspace);
-  } catch (err) {
-    return handleApiError(err);
-  }
-}
+  },
+  ["legId"],
+);

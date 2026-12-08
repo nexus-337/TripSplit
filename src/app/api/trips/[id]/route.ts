@@ -1,11 +1,6 @@
 import { NextResponse } from "next/server";
 import { updateTripSchema } from "@/contracts/schemas";
-import {
-  handleApiError,
-  parseJsonBody,
-  readAuthContext,
-  requireUuidParam,
-} from "@/server/http/routeHandler";
+import { parseJsonBody, withTripRoute } from "@/server/http/routeHandler";
 import {
   getTripWorkspace,
   updateTripSettings,
@@ -13,33 +8,13 @@ import {
 
 export const dynamic = "force-dynamic";
 
-export async function GET(
-  request: Request,
-  context: { params: Promise<{ id: string }> },
-) {
-  try {
-    const { id } = await context.params;
-    requireUuidParam(id, "trip ID");
-    const auth = await readAuthContext(request, id);
-    const workspace = await getTripWorkspace(id, auth);
-    return NextResponse.json(workspace);
-  } catch (err) {
-    return handleApiError(err);
-  }
-}
+export const GET = withTripRoute(async ({ params, auth }) => {
+  const workspace = await getTripWorkspace(params.id, auth);
+  return NextResponse.json(workspace);
+});
 
-export async function PATCH(
-  request: Request,
-  context: { params: Promise<{ id: string }> },
-) {
-  try {
-    const { id } = await context.params;
-    requireUuidParam(id, "trip ID");
-    const auth = await readAuthContext(request, id);
-    const input = await parseJsonBody(request, updateTripSchema);
-    const workspace = await updateTripSettings(id, input, auth);
-    return NextResponse.json(workspace);
-  } catch (err) {
-    return handleApiError(err);
-  }
-}
+export const PATCH = withTripRoute(async ({ request, params, auth }) => {
+  const input = await parseJsonBody(request, updateTripSchema);
+  const workspace = await updateTripSettings(params.id, input, auth);
+  return NextResponse.json(workspace);
+});

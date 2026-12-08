@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { isValidIanaTimeZone } from "@/domain/eligibility";
+import { isValidIanaTimeZone } from "@/domain/timezone";
 import {
   BASIC_PERMISSION_SCOPES,
   EXPENSE_CATEGORIES,
@@ -17,6 +17,22 @@ import {
 } from "./types";
 
 const dateOnlyRegex = /^\d{4}-\d{2}-\d{2}$/;
+
+function isValidCalendarDate(val: string): boolean {
+  if (!dateOnlyRegex.test(val)) return false;
+  const [y, m, d] = val.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return (
+    dt.getUTCFullYear() === y &&
+    dt.getUTCMonth() === m - 1 &&
+    dt.getUTCDate() === d
+  );
+}
+
+const dateOnlySchema = z
+  .string()
+  .regex(dateOnlyRegex, "Date must be YYYY-MM-DD")
+  .refine(isValidCalendarDate, "Invalid calendar date");
 export const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -35,22 +51,13 @@ export const MAX_VERSION = 2_000_000_000;
 
 export const UPI_ID_REGEX = /^[a-zA-Z0-9._-]{2,256}@[a-zA-Z0-9]{2,64}$/;
 
-const optionalUpiSchema = z
+const upiStringSchema = z
   .string()
   .trim()
   .max(100)
   .refine((val) => val === "" || UPI_ID_REGEX.test(val), {
     message: "Invalid UPI ID format (expected e.g. name@okaxis)",
   });
-
-const nullableUpiSchema = z
-  .string()
-  .trim()
-  .max(100)
-  .refine((val) => val === "" || UPI_ID_REGEX.test(val), {
-    message: "Invalid UPI ID format (expected e.g. name@okaxis)",
-  })
-  .nullable();
 
 const ianaTimezoneSchema = z
   .string()
@@ -60,6 +67,46 @@ const ianaTimezoneSchema = z
   .refine(isValidIanaTimeZone, {
     message: "Timezone must be a valid IANA timezone identifier (e.g. Asia/Kolkata)",
   });
+
+const expectedVersionSchema = z.number().int().nonnegative().max(MAX_VERSION);
+const latitudeSchema = z.number().min(-90).max(90).nullable().optional();
+const longitudeSchema = z.number().min(-180).max(180).nullable().optional();
+const durationMinutesSchema = z
+  .number()
+  .int()
+  .nonnegative()
+  .max(525600)
+  .nullable()
+  .optional();
+
+function positiveMoneySchema(maxMessage: string, positiveMessage?: string) {
+  const base = positiveMessage
+    ? z.number().int().positive(positiveMessage)
+    : z.number().int().positive();
+  return base.max(MAX_MONEY_MINOR, maxMessage);
+}
+
+function hasValidDateOrder(data: { startDate?: string; endDate?: string }): boolean {
+  if (data.startDate && data.endDate) {
+    return data.endDate >= data.startDate;
+  }
+  return true;
+}
+
+function hasValidStopSchedule(data: {
+  arrivalAt?: string | null;
+  departureAt?: string | null;
+}): boolean {
+  if (data.arrivalAt && data.departureAt) {
+    return new Date(data.departureAt).getTime() >= new Date(data.arrivalAt).getTime();
+  }
+  return true;
+}
+
+function hasPairedCoords(lat?: number | null, lng?: number | null): boolean {
+  if (lat === undefined && lng === undefined) return true;
+  return (lat == null) === (lng == null);
+}
 
 export const permissionsPolicySchema = z.object({
   routeAddEdit: z.enum(BASIC_PERMISSION_SCOPES),
@@ -80,47 +127,47 @@ export const createTripSchema = z
       .max(100),
     origin: z.string().trim().min(2, "Origin is required").max(100),
     destination: z.string().trim().min(2, "Destination is required").max(100),
-    originLat: z.number().min(-90).max(90).nullable().optional(),
-    originLng: z.number().min(-180).max(180).nullable().optional(),
-    destinationLat: z.number().min(-90).max(90).nullable().optional(),
-    destinationLng: z.number().min(-180).max(180).nullable().optional(),
-    startDate: z.string().regex(dateOnlyRegex, "Start date must be YYYY-MM-DD"),
-    endDate: z.string().regex(dateOnlyRegex, "End date must be YYYY-MM-DD"),
+    originLat: latitudeSchema,
+    originLng: longitudeSchema,
+    destinationLat: latitudeSchema,
+    destinationLng: longitudeSchema,
+    startDate: dateOnlySchema,
+    endDate: dateOnlySchema,
     baseCurrency: z.enum(SUPPORTED_CURRENCIES).default("INR"),
     timezone: ianaTimezoneSchema.default("Asia/Kolkata"),
     tripType: z.enum(TRIP_TYPES).default("ONE_WAY"),
     returnTravelMode: z.enum(TRAVEL_MODES).default("TRAIN"),
     permissionPreset: z.enum(PERMISSION_PRESETS).default("BALANCED"),
     permissionsPolicy: permissionsPolicySchema.optional(),
-    budgetMinor: z
-      .number()
-      .int()
-      .positive()
-      .max(MAX_MONEY_MINOR, "Budget exceeds maximum supported amount")
+    budgetMinor: positiveMoneySchema("Budget exceeds maximum supported amount")
       .nullable()
       .optional(),
     initialTravelMode: z.enum(TRAVEL_MODES).default("TRAIN"),
     creatorName: z.string().trim().min(1, "Your name is required").max(60),
     creatorEmail: z.string().trim().email().optional().or(z.literal("")),
-    creatorUpiId: optionalUpiSchema.optional(),
+    creatorUpiId: upiStringSchema.optional(),
   })
-  .refine((data) => data.endDate >= data.startDate, {
+  .refine(hasValidDateOrder, {
     message: "End date must be on or after start date",
     path: ["endDate"],
+  })
+  .refine((d) => hasPairedCoords(d.originLat, d.originLng), {
+    message: "Origin latitude and longitude must be provided together",
+    path: ["originLat"],
+  })
+  .refine((d) => hasPairedCoords(d.destinationLat, d.destinationLng), {
+    message: "Destination latitude and longitude must be provided together",
+    path: ["destinationLat"],
   });
 
 export const updateTripSchema = z
   .object({
     name: z.string().trim().min(2).max(100).optional(),
-    startDate: z.string().regex(dateOnlyRegex).optional(),
-    endDate: z.string().regex(dateOnlyRegex).optional(),
+    startDate: dateOnlySchema.optional(),
+    endDate: dateOnlySchema.optional(),
     baseCurrency: z.enum(SUPPORTED_CURRENCIES).optional(),
     timezone: ianaTimezoneSchema.optional(),
-    budgetMinor: z
-      .number()
-      .int()
-      .positive()
-      .max(MAX_MONEY_MINOR, "Budget exceeds maximum supported amount")
+    budgetMinor: positiveMoneySchema("Budget exceeds maximum supported amount")
       .nullable()
       .optional(),
     permissionPreset: z.enum(PERMISSION_PRESETS).optional(),
@@ -129,11 +176,9 @@ export const updateTripSchema = z
       .array(
         z.object({
           category: z.enum(EXPENSE_CATEGORIES),
-          limitMinor: z
-            .number()
-            .int()
-            .positive()
-            .max(MAX_MONEY_MINOR, "Category budget exceeds maximum supported amount"),
+          limitMinor: positiveMoneySchema(
+            "Category budget exceeds maximum supported amount",
+          ),
         }),
       )
       .refine(
@@ -142,21 +187,16 @@ export const updateTripSchema = z
       )
       .optional(),
   })
-  .refine(
-    (data) => {
-      if (data.startDate && data.endDate) {
-        return data.endDate >= data.startDate;
-      }
-      return true;
-    },
-    { message: "End date must be on or after start date", path: ["endDate"] },
-  );
+  .refine(hasValidDateOrder, {
+    message: "End date must be on or after start date",
+    path: ["endDate"],
+  });
 
 export const joinTripSchema = z.object({
   inviteCode: z.string().trim().min(4).max(20),
   displayName: z.string().trim().min(1, "Display name is required").max(60),
   email: z.string().trim().email().optional().or(z.literal("")),
-  upiId: optionalUpiSchema.optional(),
+  upiId: upiStringSchema.optional(),
 });
 
 export const demoSwitchSchema = z.object({
@@ -171,60 +211,78 @@ export const updateMemberSchema = z.object({
   leftAt: z.string().datetime().nullable().optional(),
   entryStopId: z.string().uuid().nullable().optional(),
   exitStopId: z.string().uuid().nullable().optional(),
-  upiId: nullableUpiSchema.optional(),
+  upiId: upiStringSchema.nullable().optional(),
 });
 
-export const createStopSchema = z.object({
-  name: z.string().trim().min(2, "Stop name is required").max(120),
-  insertAfterStopId: z.string().uuid().optional(),
-  legPhase: z.enum(LEG_PHASES).optional(),
-  expectedRouteVersion: z.number().int().nonnegative().max(MAX_VERSION),
-  incomingTravelMode: z.enum(TRAVEL_MODES).default("CAR"),
-  outgoingTravelMode: z.enum(TRAVEL_MODES).default("CAR"),
-  arrivalAt: z.string().datetime().nullable().optional(),
-  departureAt: z.string().datetime().nullable().optional(),
-  durationMinutes: z.number().int().nonnegative().max(525600).nullable().optional(),
-  notes: z.string().trim().max(500).nullable().optional(),
-  lat: z.number().min(-90).max(90).nullable().optional(),
-  lng: z.number().min(-180).max(180).nullable().optional(),
-});
+export const createStopSchema = z
+  .object({
+    name: z.string().trim().min(2, "Stop name is required").max(120),
+    insertAfterStopId: z.string().uuid().optional(),
+    legPhase: z.enum(LEG_PHASES).optional(),
+    expectedRouteVersion: expectedVersionSchema,
+    incomingTravelMode: z.enum(TRAVEL_MODES).default("CAR"),
+    outgoingTravelMode: z.enum(TRAVEL_MODES).default("CAR"),
+    arrivalAt: z.string().datetime().nullable().optional(),
+    departureAt: z.string().datetime().nullable().optional(),
+    durationMinutes: durationMinutesSchema,
+    notes: z.string().trim().max(500).nullable().optional(),
+    lat: latitudeSchema,
+    lng: longitudeSchema,
+  })
+  .refine(hasValidStopSchedule, {
+    message: "Departure time cannot be earlier than arrival time",
+    path: ["departureAt"],
+  })
+  .refine((d) => hasPairedCoords(d.lat, d.lng), {
+    message: "Stop latitude and longitude must be provided together",
+    path: ["lat"],
+  });
 
-export const updateStopSchema = z.object({
-  expectedVersion: z.number().int().nonnegative().max(MAX_VERSION),
-  name: z.string().trim().min(2).max(120).optional(),
-  arrivalAt: z.string().datetime().nullable().optional(),
-  departureAt: z.string().datetime().nullable().optional(),
-  durationMinutes: z.number().int().nonnegative().max(525600).nullable().optional(),
-  notes: z.string().trim().max(500).nullable().optional(),
-  lat: z.number().min(-90).max(90).nullable().optional(),
-  lng: z.number().min(-180).max(180).nullable().optional(),
-});
+export const updateStopSchema = z
+  .object({
+    expectedVersion: expectedVersionSchema,
+    name: z.string().trim().min(2).max(120).optional(),
+    arrivalAt: z.string().datetime().nullable().optional(),
+    departureAt: z.string().datetime().nullable().optional(),
+    durationMinutes: durationMinutesSchema,
+    notes: z.string().trim().max(500).nullable().optional(),
+    lat: latitudeSchema,
+    lng: longitudeSchema,
+  })
+  .refine(hasValidStopSchedule, {
+    message: "Departure time cannot be earlier than arrival time",
+    path: ["departureAt"],
+  })
+  .refine((d) => hasPairedCoords(d.lat, d.lng), {
+    message: "Stop latitude and longitude must be provided together",
+    path: ["lat"],
+  });
 
 export const deleteStopSchema = z.object({
-  expectedRouteVersion: z.number().int().nonnegative().max(MAX_VERSION),
+  expectedRouteVersion: expectedVersionSchema,
   bridgedTravelMode: z.enum(TRAVEL_MODES).optional(),
 });
 
 export const reorderRouteSchema = z.object({
-  expectedRouteVersion: z.number().int().nonnegative().max(MAX_VERSION),
+  expectedRouteVersion: expectedVersionSchema,
   orderedStopIds: z.array(z.string().uuid()).min(2),
 });
 
 export const convertTripTypeSchema = z.object({
-  expectedRouteVersion: z.number().int().nonnegative().max(MAX_VERSION),
+  expectedRouteVersion: expectedVersionSchema,
   action: z.enum(["ENABLE_ROUND_TRIP", "MIRROR_OUTBOUND", "CONVERT_TO_ONE_WAY"]),
   returnTravelMode: z.enum(TRAVEL_MODES).default("TRAIN"),
 });
 
 export const updateLegSchema = z.object({
-  expectedRouteVersion: z.number().int().nonnegative().max(MAX_VERSION),
+  expectedRouteVersion: expectedVersionSchema,
   travelMode: z.enum(TRAVEL_MODES),
   estimatedMinutes: z.number().int().nonnegative().max(100000).nullable().optional(),
   notes: z.string().trim().max(300).nullable().optional(),
 });
 
 export const upsertLegVariantSchema = z.object({
-  expectedRouteVersion: z.number().int().nonnegative().max(MAX_VERSION),
+  expectedRouteVersion: expectedVersionSchema,
   variantId: z.string().uuid().optional(),
   label: z.string().trim().min(1).max(80),
   travelMode: z.enum(TRAVEL_MODES),
@@ -232,7 +290,7 @@ export const upsertLegVariantSchema = z.object({
 });
 
 export const deleteLegVariantSchema = z.object({
-  expectedRouteVersion: z.number().int().nonnegative().max(MAX_VERSION),
+  expectedRouteVersion: expectedVersionSchema,
 });
 
 export const expenseParticipantInputSchema = z.object({
@@ -255,11 +313,10 @@ export const expenseParticipantInputSchema = z.object({
 export const createExpenseSchema = z.object({
   title: z.string().trim().min(1, "Expense title is required").max(120),
   category: z.enum(EXPENSE_CATEGORIES),
-  originalAmountMinor: z
-    .number()
-    .int()
-    .positive("Amount must be greater than zero")
-    .max(MAX_MONEY_MINOR, "Amount exceeds maximum supported limit"),
+  originalAmountMinor: positiveMoneySchema(
+    "Amount exceeds maximum supported limit",
+    "Amount must be greater than zero",
+  ),
   originalCurrency: z.enum(SUPPORTED_CURRENCIES),
   fxRateMicros: z
     .number()
@@ -280,18 +337,16 @@ export const createExpenseSchema = z.object({
 });
 
 export const updateExpenseSchema = createExpenseSchema.extend({
-  expectedVersion: z.number().int().nonnegative().max(MAX_VERSION),
+  expectedVersion: expectedVersionSchema,
 });
 
 export const recordSettlementSchema = z
   .object({
     fromMemberId: z.string().uuid(),
     toMemberId: z.string().uuid(),
-    amountMinor: z
-      .number()
-      .int()
-      .positive()
-      .max(MAX_MONEY_MINOR, "Settlement amount exceeds maximum supported limit"),
+    amountMinor: positiveMoneySchema(
+      "Settlement amount exceeds maximum supported limit",
+    ),
     note: z.string().trim().max(250).nullable().optional(),
     idempotencyKey: z.string().trim().min(4).max(120).optional(),
   })
@@ -314,6 +369,13 @@ export const recoverSessionSchema = z.object({
     .trim()
     .min(6, "Enter your secret login code")
     .max(64, "Invalid secret login code"),
+});
+
+export const syncQuerySchema = z.object({
+  since: z.preprocess(
+    (v) => (v === undefined || v === null || v === "" ? 0 : Number(v)),
+    z.number().int().nonnegative().max(MAX_VERSION),
+  ),
 });
 
 export type CreateTripInput = z.infer<typeof createTripSchema>;
