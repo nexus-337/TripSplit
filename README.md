@@ -142,6 +142,23 @@ Configure these variables in `.env.local` for local development (or Vercel Proje
 | `GEMINI_API_KEY` | Optional | Google Gemini API key for AI Stop Companion (uses curated fallback if omitted) |
 | `GEOCODER_USER_AGENT` | Optional | Custom `User-Agent` sent to Photon / Nominatim geocoding APIs |
 
+### Example `.env.local`
+
+```dotenv
+# Required: Neon PostgreSQL (pooled URL for app runtime, direct URL for Drizzle CLI migrations)
+DATABASE_URL="postgresql://neondb_owner:<password>@<ep-endpoint>-pooler.<region>.aws.neon.tech/neondb?sslmode=require"
+DIRECT_URL="postgresql://neondb_owner:<password>@<ep-endpoint>.<region>.aws.neon.tech/neondb?sslmode=require"
+
+# Required in production (minimum 16 chars; generate with: openssl rand -hex 32)
+SESSION_SECRET="<64-char-hex-secret>"
+
+# Optional: enables live Gemini AI stop guides (uses built-in curated guides if omitted)
+GEMINI_API_KEY="<your-google-gemini-api-key>"
+
+# Optional: custom User-Agent sent to Photon / Nominatim geocoding services
+GEOCODER_USER_AGENT="TripSplit/1.0 (https://your-app.vercel.app; you@example.com)"
+```
+
 ---
 
 ## Local Development Setup
