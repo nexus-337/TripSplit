@@ -140,6 +140,7 @@ Configure these variables in `.env.local` for local development (or Vercel Proje
 | `DIRECT_URL` | For CLI migrations | Direct Neon connection string used by `drizzle-kit` (falls back to `DATABASE_URL` if unset) |
 | `SESSION_SECRET` | **Yes in Prod** | Secret key (`≥ 16` chars; recommend `openssl rand -hex 32`) used for signing session cookies and encrypting/hashing secret login codes |
 | `GEMINI_API_KEY` | Optional | Google Gemini API key for AI Stop Companion (uses curated fallback if omitted) |
+| `GEMINI_MODEL` | Optional | Override default Gemini model (`gemini-3.5-flash-lite`, with `gemini-3.5-flash` fallback) |
 | `GEOCODER_USER_AGENT` | Optional | Custom `User-Agent` sent to Photon / Nominatim geocoding APIs |
 
 ### Example `.env.local`

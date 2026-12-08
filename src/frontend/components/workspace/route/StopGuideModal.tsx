@@ -35,8 +35,8 @@ export function StopGuideModal({
           <div>
             <h4 className="font-semibold mb-1.5">Top Places to Visit</h4>
             <ul className="space-y-1 text-[var(--text-muted)] list-disc pl-4">
-              {guide.placesToVisit.map((p) => (
-                <li key={p}>{p}</li>
+              {guide.placesToVisit.map((p, idx) => (
+                <li key={`${idx}-${p}`}>{p}</li>
               ))}
             </ul>
           </div>
@@ -44,8 +44,8 @@ export function StopGuideModal({
           <div>
             <h4 className="font-semibold mb-1.5">Local Food &amp; Specialties</h4>
             <ul className="space-y-1 text-[var(--text-muted)] list-disc pl-4">
-              {guide.localFoods.map((f) => (
-                <li key={f}>{f}</li>
+              {guide.localFoods.map((f, idx) => (
+                <li key={`${idx}-${f}`}>{f}</li>
               ))}
             </ul>
           </div>
@@ -53,8 +53,8 @@ export function StopGuideModal({
           <div>
             <h4 className="font-semibold mb-1.5">Practical Group Tips</h4>
             <ul className="space-y-1 text-[var(--text-muted)] list-disc pl-4">
-              {guide.practicalTips.map((t) => (
-                <li key={t}>{t}</li>
+              {guide.practicalTips.map((t, idx) => (
+                <li key={`${idx}-${t}`}>{t}</li>
               ))}
             </ul>
           </div>
