@@ -6,6 +6,8 @@ import {
   MAX_FX_RATE_MICROS,
   MAX_MONEY_MINOR,
   recordSettlementSchema,
+  recoverSessionSchema,
+  sendTripMessageSchema,
   updateTripSchema,
 } from "../src/contracts/schemas";
 
@@ -149,5 +151,14 @@ describe("API request Zod contracts", () => {
       outgoingTravelMode: "CAR",
     });
     expect(res.success).toBe(true);
+  });
+
+  it("validates collaborative chat messages and secret login codes", () => {
+    expect(sendTripMessageSchema.safeParse({ body: "   " }).success).toBe(false);
+    expect(sendTripMessageSchema.safeParse({ body: "x".repeat(1501) }).success).toBe(false);
+    expect(sendTripMessageSchema.safeParse({ body: "Meet at station gate 2" }).success).toBe(true);
+
+    expect(recoverSessionSchema.safeParse({ secretCode: "abc" }).success).toBe(false);
+    expect(recoverSessionSchema.safeParse({ secretCode: "TSK-ABCD-EFGH-JKLM" }).success).toBe(true);
   });
 });

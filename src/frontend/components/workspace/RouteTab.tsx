@@ -7,6 +7,7 @@ import {
   ArrowUp,
   Clock,
   Edit3,
+  ExternalLink,
   Loader2,
   Map as MapIcon,
   MapPin,
@@ -34,7 +35,11 @@ import {
   zonedDateTimeInputToUtcIso,
 } from "@/domain/eligibility";
 import { evaluateTripPermissions } from "@/domain/permissions";
-import { computeCurrentTripStage } from "@/domain/route";
+import {
+  buildGoogleMapsLegUrl,
+  buildGoogleMapsRouteUrls,
+  computeCurrentTripStage,
+} from "@/domain/route";
 import {
   apiClient,
   ApiClientError,
@@ -424,6 +429,11 @@ export function RouteTab({
   const outboundIntermediateCount = stops.filter(
     (s) => s.stopRole === "INTERMEDIATE",
   ).length;
+  const googleMapsRouteLinks = buildGoogleMapsRouteUrls({
+    stops,
+    legs,
+    phaseFilter: trip.tripType === "ROUND_TRIP" ? mapPhaseFilter : "ALL",
+  });
 
   function canMoveStopUp(stop: RouteStopDTO, idx: number): boolean {
     if (trip.tripType === "ONE_WAY") return idx > 0;
@@ -510,6 +520,19 @@ export function RouteTab({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {googleMapsRouteLinks.map((gLink) => (
+            <a
+              key={gLink.label}
+              href={gLink.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 text-xs font-medium text-[var(--text-primary)] hover:opacity-90"
+            >
+              <ExternalLink className="h-3.5 w-3.5 text-emerald-400" />
+              {gLink.label}
+            </a>
+          ))}
+
           <Button
             size="sm"
             variant="secondary"
@@ -874,6 +897,20 @@ export function RouteTab({
                           ~{formatDuration(leg.estimatedMinutes)}
                         </span>
                       )}
+
+                      <a
+                        href={buildGoogleMapsLegUrl({
+                          from: stop,
+                          to: nextStop,
+                          travelMode: leg.travelMode,
+                        })}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 text-[11px] font-medium text-emerald-400 hover:bg-emerald-500/10"
+                      >
+                        <ExternalLink className="h-3 w-3" />
+                        Open in Google Maps
+                      </a>
                     </div>
 
                     {perms.canAddEditRoute && (
@@ -907,6 +944,19 @@ export function RouteTab({
                             <span>
                               <strong>{v.label}:</strong> {who}
                             </span>
+                            <a
+                              href={buildGoogleMapsLegUrl({
+                                from: stop,
+                                to: nextStop,
+                                travelMode: v.travelMode,
+                              })}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title={`Open ${v.label} route in Google Maps`}
+                              className="ml-0.5 text-emerald-400 hover:text-emerald-300"
+                            >
+                              <ExternalLink className="h-3 w-3" />
+                            </a>
                             {perms.canAddEditRoute && (
                               <>
                                 <button

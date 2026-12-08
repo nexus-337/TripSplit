@@ -19,6 +19,8 @@ import type {
 import type {
   AnalyticsDTO,
   PlaceSuggestionDTO,
+  RecoverSessionResponseDTO,
+  SessionInfoDTO,
   StopGuideDTO,
   SyncStatusDTO,
   TripMemberDTO,
@@ -40,6 +42,37 @@ export class ApiClientError extends Error {
 }
 
 const DEMO_ACTOR_STORAGE_PREFIX = "tripsplit_demo_actor_";
+const TRIPS_CACHE_STORAGE_KEY = "tripsplit_cached_trips_v1";
+
+export function getCachedTrips(): UserTripListItemDTO[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(TRIPS_CACHE_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as UserTripListItemDTO[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function setCachedTrips(trips: UserTripListItemDTO[]): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(TRIPS_CACHE_STORAGE_KEY, JSON.stringify(trips));
+  } catch {
+    // Ignore storage unavailability
+  }
+}
+
+export function clearCachedTrips(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(TRIPS_CACHE_STORAGE_KEY);
+  } catch {
+    // Ignore storage unavailability
+  }
+}
 
 export function getStoredDemoActorId(tripId: string): string | null {
   if (typeof window === "undefined") return null;
@@ -120,18 +153,45 @@ export const apiClient = {
     return res.suggestions;
   },
 
+  getSessionInfo(): Promise<SessionInfoDTO> {
+    return requestJson("/api/auth/session");
+  },
+
+  ensureSession(): Promise<SessionInfoDTO> {
+    return requestJson("/api/auth/session", { method: "POST" });
+  },
+
+  recoverBySecretCode(secretCode: string): Promise<RecoverSessionResponseDTO> {
+    return requestJson("/api/auth/recover", {
+      method: "POST",
+      body: JSON.stringify({ secretCode }),
+    });
+  },
+
+  logoutSession(): Promise<{ ok: boolean }> {
+    return requestJson("/api/auth/logout", { method: "POST" });
+  },
+
   listMyTrips(): Promise<{ trips: UserTripListItemDTO[] }> {
     return requestJson("/api/trips");
   },
 
-  createTrip(input: CreateTripInput): Promise<{ tripId: string; inviteCode: string }> {
+  createTrip(input: CreateTripInput): Promise<{
+    tripId: string;
+    inviteCode: string;
+    secretCode?: string;
+  }> {
     return requestJson("/api/trips", {
       method: "POST",
       body: JSON.stringify(input),
     });
   },
 
-  launchDemoTrip(): Promise<{ tripId: string; inviteCode: string }> {
+  launchDemoTrip(): Promise<{
+    tripId: string;
+    inviteCode: string;
+    secretCode?: string;
+  }> {
     return requestJson("/api/trips/demo", { method: "POST" });
   },
 
@@ -154,10 +214,19 @@ export const apiClient = {
     tripId: string;
     member: TripMemberDTO;
     alreadyMember: boolean;
+    secretCode?: string;
   }> {
     return requestJson("/api/join", {
       method: "POST",
       body: JSON.stringify(input),
+    });
+  },
+
+  sendMessage(tripId: string, body: string): Promise<TripWorkspaceDTO> {
+    return requestJson(`/api/trips/${tripId}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ body }),
+      tripIdForDemoHeader: tripId,
     });
   },
 

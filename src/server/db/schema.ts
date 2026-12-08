@@ -19,6 +19,13 @@ import type {
 } from "@/contracts/types";
 import { PRESET_POLICIES } from "@/domain/permissions";
 
+export const userAccounts = pgTable("user_accounts", {
+  id: text("id").primaryKey(),
+  secretCode: text("secret_code").notNull().unique(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
 export const trips = pgTable("trips", {
   id: uuid("id").defaultRandom().primaryKey(),
   name: text("name").notNull(),
@@ -301,3 +308,21 @@ export const stopGuidesCache = pgTable("stop_guides_cache", {
   source: text("source").notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });
+
+export const tripMessages = pgTable(
+  "trip_messages",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    tripId: uuid("trip_id")
+      .notNull()
+      .references(() => trips.id, { onDelete: "cascade" }),
+    senderMemberId: uuid("sender_member_id")
+      .notNull()
+      .references(() => tripMembers.id, { onDelete: "cascade" }),
+    body: text("body").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("trip_messages_trip_created_idx").on(table.tripId, table.createdAt),
+  ],
+);

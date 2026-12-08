@@ -62,6 +62,8 @@ export interface EvaluatedTripPermissions {
   canDeleteStop: boolean;
   canCreateExpense: boolean;
   canOverrideEligibility: boolean;
+  canLeaveSelf: boolean;
+  canSendMessage: boolean;
   canEditExpense: (expense: {
     createdByMemberId: string;
     paidByMemberId: string;
@@ -111,6 +113,8 @@ export function evaluateTripPermissions(params: {
       canDeleteStop: false,
       canCreateExpense: false,
       canOverrideEligibility: false,
+      canLeaveSelf: false,
+      canSendMessage: false,
       canEditExpense: () => false,
       canDeleteExpense: () => false,
       canRecordSettlement: () => false,
@@ -145,6 +149,8 @@ export function evaluateTripPermissions(params: {
       isMemberActive &&
       (isEffectiveAdmin || resolved.expenseCreate === "ALL_MEMBERS"),
     canOverrideEligibility: isTripActive && isEffectiveAdmin,
+    canLeaveSelf: isTripActive && isMemberActive && !member.isCreator,
+    canSendMessage: true,
 
     canEditExpense: (expense) => {
       if (!isTripActive || !isMemberActive) return false;

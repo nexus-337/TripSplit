@@ -6,11 +6,18 @@ import { useRouter } from "next/navigation";
 import {
   ArrowRight,
   Calendar,
+  Check,
   Compass,
+  Copy,
+  Eye,
+  EyeOff,
   KeyRound,
+  LogIn,
+  LogOut,
   MapPin,
   Plus,
   Repeat,
+  ShieldCheck,
   Sparkles,
   Users,
   Wallet,
@@ -19,6 +26,7 @@ import {
   SUPPORTED_CURRENCIES,
   TRAVEL_MODES,
   type PermissionPreset,
+  type SessionInfoDTO,
   type SupportedCurrency,
   type TravelMode,
   type TripPermissionsPolicy,
@@ -27,12 +35,18 @@ import {
 } from "@/contracts/types";
 import { CURRENCY_META, majorToMinor } from "@/domain/currency";
 import { PRESET_POLICIES } from "@/domain/permissions";
-import { apiClient, ApiClientError } from "@/frontend/lib/api-client";
+import {
+  apiClient,
+  ApiClientError,
+  clearCachedTrips,
+  getCachedTrips,
+  setCachedTrips,
+} from "@/frontend/lib/api-client";
 import { PermissionMatrixEditor } from "./PermissionMatrixEditor";
 import { PlaceAutocompleteInput } from "./places/PlaceAutocompleteInput";
 import { ThemeToggle } from "./ThemeToggle";
 import { TRAVEL_MODE_META } from "./TravelModeBadge";
-import { Badge, Button, Card, Input, Select } from "./ui/Primitives";
+import { Badge, Button, Card, Input, Modal, Select } from "./ui/Primitives";
 
 function extractInviteCode(raw: string): string {
   const trimmed = raw.trim();
@@ -84,6 +98,15 @@ export function LandingView() {
   const [joinName, setJoinName] = useState("");
   const [joinUpiId, setJoinUpiId] = useState("");
 
+  const [sessionInfo, setSessionInfo] = useState<SessionInfoDTO | null>(null);
+  const [secretVisible, setSecretVisible] = useState(false);
+  const [copiedSecret, setCopiedSecret] = useState(false);
+  const [loginModalOpen, setLoginModalOpen] = useState(false);
+  const [loginCodeInput, setLoginCodeInput] = useState("");
+  const [loginBusy, setLoginBusy] = useState(false);
+  const [loginError, setLoginError] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+
   useEffect(() => {
     const now = new Date();
     const future = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 5);
@@ -93,10 +116,27 @@ export function LandingView() {
 
   useEffect(() => {
     let active = true;
-    apiClient
-      .listMyTrips()
-      .then((res) => {
-        if (active) setMyTrips(res.trips);
+    const cached = getCachedTrips();
+    if (cached.length > 0) {
+      setMyTrips(cached);
+      setLoadingTrips(false);
+    }
+
+    Promise.all([
+      apiClient.listMyTrips(),
+      apiClient.getSessionInfo().catch(() => null),
+    ])
+      .then(([tripsRes, sessRes]) => {
+        if (!active) return;
+        setMyTrips(tripsRes.trips);
+        setCachedTrips(tripsRes.trips);
+        if (sessRes) {
+          setSessionInfo(sessRes);
+          if (!sessRes.authenticated) {
+            clearCachedTrips();
+            setMyTrips([]);
+          }
+        }
       })
       .catch(() => {})
       .finally(() => {
@@ -107,11 +147,77 @@ export function LandingView() {
     };
   }, []);
 
+  async function handleEnsureSecretCode() {
+    setErrorMsg(null);
+    try {
+      const info = await apiClient.ensureSession();
+      setSessionInfo(info);
+      setSecretVisible(true);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Could not generate secret code",
+      );
+    }
+  }
+
+  async function handleCopySecretCode() {
+    if (!sessionInfo?.secretCode) return;
+    try {
+      await navigator.clipboard.writeText(sessionInfo.secretCode);
+      setCopiedSecret(true);
+      setTimeout(() => setCopiedSecret(false), 2000);
+    } catch {
+      setStatusNotice(`Your secret login code: ${sessionInfo.secretCode}`);
+    }
+  }
+
+  async function handleSecretCodeLogin(e: React.FormEvent) {
+    e.preventDefault();
+    setLoginError(null);
+    setLoginBusy(true);
+    try {
+      const res = await apiClient.recoverBySecretCode(loginCodeInput);
+      clearCachedTrips();
+      setCachedTrips(res.trips);
+      setMyTrips(res.trips);
+      setSessionInfo({
+        authenticated: true,
+        secretCode: res.secretCode,
+        tripCount: res.trips.length,
+      });
+      setLoginModalOpen(false);
+      setLoginCodeInput("");
+      setStatusNotice(
+        `Restored session and synced ${res.trips.length} trip(s) to this browser.`,
+      );
+    } catch (err) {
+      setLoginError(
+        err instanceof Error ? err.message : "Could not log in with that code",
+      );
+    } finally {
+      setLoginBusy(false);
+    }
+  }
+
+  async function handleLogoutSession() {
+    try {
+      await apiClient.logoutSession();
+      clearCachedTrips();
+      setMyTrips([]);
+      setSessionInfo({ authenticated: false, secretCode: null, tripCount: 0 });
+      setSecretVisible(false);
+      setStatusNotice("Signed out of this browser. Use your Secret Login Code anytime to restore your trips.");
+    } catch {
+      setErrorMsg("Could not sign out");
+    }
+  }
+
   async function handleLaunchDemo() {
     setErrorMsg(null);
     setDemoLoading(true);
     try {
       const res = await apiClient.launchDemoTrip();
+      clearCachedTrips();
       router.push(`/trips/${res.tripId}`);
     } catch (err) {
       setErrorMsg(
@@ -152,6 +258,7 @@ export function LandingView() {
         creatorName,
         creatorUpiId,
       });
+      clearCachedTrips();
       router.push(`/trips/${created.tripId}`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Could not create trip");
@@ -170,6 +277,7 @@ export function LandingView() {
         displayName: joinName,
         upiId: joinUpiId,
       });
+      clearCachedTrips();
       router.push(`/trips/${res.tripId}`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Could not join trip");
@@ -194,7 +302,19 @@ export function LandingView() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2">
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                setLoginError(null);
+                setLoginModalOpen(true);
+              }}
+            >
+              <LogIn className="h-3.5 w-3.5 text-emerald-400" />
+              <span className="hidden sm:inline">Secret Code Login</span>
+              <span className="sm:hidden">Login</span>
+            </Button>
             <Button
               size="sm"
               variant="secondary"
@@ -202,7 +322,10 @@ export function LandingView() {
               disabled={demoLoading}
             >
               <Sparkles className="h-3.5 w-3.5 text-cyan-400" />
-              {demoLoading ? "Launching..." : "Live Rajasthan Demo"}
+              <span className="hidden sm:inline">
+                {demoLoading ? "Launching..." : "Live Rajasthan Demo"}
+              </span>
+              <span className="sm:hidden">Demo</span>
             </Button>
             <ThemeToggle />
           </div>
@@ -284,6 +407,114 @@ export function LandingView() {
             {errorMsg}
           </div>
         )}
+
+        {statusNotice && (
+          <div className="mb-6 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-300">
+            {statusNotice}
+          </div>
+        )}
+
+        {/* Cross-Browser Secret Code Strip */}
+        <section className="mb-8">
+          <Card className="p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-3">
+              <div className="rounded-xl bg-amber-500/12 p-2.5 text-amber-400 shrink-0">
+                <ShieldCheck className="h-4 w-4" />
+              </div>
+              <div>
+                <div className="text-xs font-semibold flex flex-wrap items-center gap-2">
+                  <span>Cross-Browser Secret Login Code</span>
+                  {sessionInfo?.authenticated && (
+                    <Badge tone="emerald">Active Session</Badge>
+                  )}
+                </div>
+                <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                  {sessionInfo?.authenticated && sessionInfo.secretCode
+                    ? "Save this secret code to log in from any other browser or recover all your trips if browser cache/cookies are cleared."
+                    : "Already created or joined trips on another browser? Log in with your secret code to restore all of them here."}
+                </p>
+                {sessionInfo?.authenticated && sessionInfo.secretCode && (
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <code className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs font-bold font-mono-num text-amber-300">
+                      {secretVisible
+                        ? sessionInfo.secretCode
+                        : "TSK-••••-••••-••••"}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => setSecretVisible((v) => !v)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                    >
+                      {secretVisible ? (
+                        <>
+                          <EyeOff className="h-3 w-3" />
+                          Hide
+                        </>
+                      ) : (
+                        <>
+                          <Eye className="h-3 w-3" />
+                          Reveal
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleCopySecretCode}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 text-[11px] text-cyan-400 hover:opacity-90 cursor-pointer"
+                    >
+                      {copiedSecret ? (
+                        <>
+                          <Check className="h-3 w-3 text-emerald-400" />
+                          Copied
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3 w-3" />
+                          Copy Code
+                        </>
+                      )}
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {!sessionInfo?.authenticated && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={handleEnsureSecretCode}
+                >
+                  <KeyRound className="h-3.5 w-3.5 text-amber-400" />
+                  Get Secret Code
+                </Button>
+              )}
+              <Button
+                size="sm"
+                variant="emerald"
+                onClick={() => {
+                  setLoginError(null);
+                  setLoginModalOpen(true);
+                }}
+              >
+                <LogIn className="h-3.5 w-3.5" />
+                Login with Secret Code
+              </Button>
+              {sessionInfo?.authenticated && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={handleLogoutSession}
+                  title="Sign out of this browser"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  Sign Out
+                </Button>
+              )}
+            </div>
+          </Card>
+        </section>
 
         {/* Recent Trips */}
         {!loadingTrips && myTrips.length > 0 && (
@@ -660,6 +891,64 @@ export function LandingView() {
           </Card>
         </section>
       </main>
+
+      <footer className="border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] py-6 text-center text-xs text-[var(--text-muted)]">
+        <div className="mx-auto max-w-6xl px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-2">
+          <span>TripSplit — Collaborative Multi-Stop Trip &amp; Expense Settlement</span>
+          <span className="font-medium text-[var(--text-primary)]">
+            Developed by Alvin
+          </span>
+        </div>
+      </footer>
+
+      {/* Secret Code Login Modal */}
+      <Modal
+        open={loginModalOpen}
+        onClose={() => setLoginModalOpen(false)}
+        title="Login with Secret Code"
+        subtitle="Enter your personal secret login code to restore all of your trips and browser cache here."
+      >
+        <form onSubmit={handleSecretCodeLogin} className="space-y-4">
+          <div>
+            <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
+              Secret Login Code
+            </label>
+            <Input
+              required
+              placeholder="e.g. TSK-4X9K-M2PQ-7R8W"
+              value={loginCodeInput}
+              onChange={(e) => setLoginCodeInput(e.target.value.toUpperCase())}
+              className="font-mono-num uppercase"
+            />
+          </div>
+
+          {myTrips.length > 0 && (
+            <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-[11px] text-amber-200">
+              You currently have {myTrips.length} trip(s) in this browser. Make sure you saved your current secret code before switching accounts.
+            </div>
+          )}
+
+          {loginError && (
+            <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-400">
+              {loginError}
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => setLoginModalOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button type="submit" variant="emerald" disabled={loginBusy}>
+              <LogIn className="h-3.5 w-3.5" />
+              {loginBusy ? "Restoring..." : "Restore All Trips"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }

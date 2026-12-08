@@ -284,6 +284,19 @@ export interface PersonalSettlementSummaryDTO {
   toReceiveTransfers: SuggestedTransferDTO[];
 }
 
+export interface TripMessageDTO {
+  id: string;
+  tripId: string;
+  senderMemberId: string;
+  senderName: string;
+  senderAvatarColor: string;
+  senderRole: MemberRole;
+  senderIsCreator: boolean;
+  senderStatus: MemberStatus;
+  body: string;
+  createdAt: string;
+}
+
 export interface TripWorkspaceDTO {
   trip: TripSummaryDTO;
   currentMember: TripMemberDTO | null;
@@ -296,6 +309,7 @@ export interface TripWorkspaceDTO {
   balances: MemberBalanceDTO[];
   suggestedSettlements: SuggestedTransferDTO[];
   activityLogs: ActivityLogDTO[];
+  messages: TripMessageDTO[];
 }
 
 export interface CategoryAnalyticsDTO {
@@ -392,4 +406,15 @@ export interface PlaceSuggestionDTO {
   displayName: string;
   lat: number;
   lng: number;
+}
+
+export interface SessionInfoDTO {
+  authenticated: boolean;
+  secretCode: string | null;
+  tripCount: number;
+}
+
+export interface RecoverSessionResponseDTO {
+  secretCode: string;
+  trips: UserTripListItemDTO[];
 }

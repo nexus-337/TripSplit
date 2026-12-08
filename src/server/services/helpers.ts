@@ -21,6 +21,7 @@ import type {
   SupportedCurrency,
   TravelMode,
   TripMemberDTO,
+  TripMessageDTO,
   TripPermissionsPolicy,
   TripStatus,
   TripSummaryDTO,
@@ -289,6 +290,7 @@ export async function loadTripWorkspaceDTO(
     budgetRows,
     recentActivityRows,
     financialActivityRows,
+    messageRows,
   } = await db.transaction(
     async (tx) => {
       const { trip, member: currentMemberRow } = await requireTripAndMember(
@@ -309,6 +311,7 @@ export async function loadTripWorkspaceDTO(
         budgetRows,
         recentActivityRows,
         financialActivityRows,
+        messageRows,
       ] = await Promise.all([
         tx
           .select()
@@ -372,6 +375,12 @@ export async function loadTripWorkspaceDTO(
           )
           .orderBy(desc(schema.activityLogs.createdAt))
           .limit(2000),
+        tx
+          .select()
+          .from(schema.tripMessages)
+          .where(eq(schema.tripMessages.tripId, tripId))
+          .orderBy(desc(schema.tripMessages.createdAt))
+          .limit(300),
       ]);
 
       return {
@@ -388,6 +397,7 @@ export async function loadTripWorkspaceDTO(
         budgetRows,
         recentActivityRows,
         financialActivityRows,
+        messageRows,
       };
     },
     { isolationLevel: "repeatable read", accessMode: "read only" },
@@ -548,6 +558,22 @@ export async function loadTripWorkspaceDTO(
     })),
   );
 
+  const messages: TripMessageDTO[] = [...messageRows].reverse().map((msg) => {
+    const sender = memberById.get(msg.senderMemberId);
+    return {
+      id: msg.id,
+      tripId: msg.tripId,
+      senderMemberId: msg.senderMemberId,
+      senderName: sender?.displayName ?? "Member",
+      senderAvatarColor: sender?.avatarColor ?? "#06B6D4",
+      senderRole: sender?.role ?? "MEMBER",
+      senderIsCreator: sender?.isCreator ?? false,
+      senderStatus: sender?.status ?? "ACTIVE",
+      body: msg.body,
+      createdAt: msg.createdAt.toISOString(),
+    };
+  });
+
   const preset = trip.permissionPreset as PermissionPreset;
   const resolvedPolicy = resolvePermissionsPolicy(
     preset,
@@ -589,5 +615,6 @@ export async function loadTripWorkspaceDTO(
     balances,
     suggestedSettlements,
     activityLogs,
+    messages,
   };
 }

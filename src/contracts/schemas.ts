@@ -277,6 +277,22 @@ export const recordSettlementSchema = z
     path: ["toMemberId"],
   });
 
+export const sendTripMessageSchema = z.object({
+  body: z
+    .string()
+    .trim()
+    .min(1, "Message cannot be empty")
+    .max(1500, "Message cannot exceed 1500 characters"),
+});
+
+export const recoverSessionSchema = z.object({
+  secretCode: z
+    .string()
+    .trim()
+    .min(6, "Enter your secret login code")
+    .max(64, "Invalid secret login code"),
+});
+
 export type CreateTripInput = z.infer<typeof createTripSchema>;
 export type UpdateTripInput = z.infer<typeof updateTripSchema>;
 export type JoinTripInput = z.infer<typeof joinTripSchema>;
@@ -291,3 +307,5 @@ export type UpsertLegVariantInput = z.infer<typeof upsertLegVariantSchema>;
 export type CreateExpenseInput = z.infer<typeof createExpenseSchema>;
 export type UpdateExpenseInput = z.infer<typeof updateExpenseSchema>;
 export type RecordSettlementInput = z.infer<typeof recordSettlementSchema>;
+export type SendTripMessageInput = z.infer<typeof sendTripMessageSchema>;
+export type RecoverSessionInput = z.infer<typeof recoverSessionSchema>;

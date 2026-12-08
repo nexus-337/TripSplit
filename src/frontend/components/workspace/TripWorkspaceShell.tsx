@@ -7,12 +7,17 @@ import {
   BarChart3,
   Check,
   Copy,
+  Eye,
+  EyeOff,
+  KeyRound,
   LayoutDashboard,
   MapPin,
+  MessageSquare,
   Plus,
   Receipt,
   RefreshCw,
   Sparkles,
+  UserMinus,
   Wifi,
 } from "lucide-react";
 import type { ExpenseDTO, TripWorkspaceDTO } from "@/contracts/types";
@@ -21,17 +26,20 @@ import { computeCurrentTripStage } from "@/domain/route";
 import {
   apiClient,
   ApiClientError,
+  clearCachedTrips,
+  setCachedTrips,
   setStoredDemoActorId,
 } from "@/frontend/lib/api-client";
 import { ThemeToggle } from "../ThemeToggle";
-import { Badge, Button, Card } from "../ui/Primitives";
+import { Badge, Button, Card, Input, Modal } from "../ui/Primitives";
 import { AnalyticsSettlementTab } from "./AnalyticsSettlementTab";
+import { ChatTab } from "./ChatTab";
 import { ExpenseModal } from "./ExpenseModal";
 import { ExpensesTab } from "./ExpensesTab";
 import { OverviewTab } from "./OverviewTab";
 import { RouteTab } from "./RouteTab";
 
-type WorkspaceTab = "overview" | "route" | "expenses" | "analytics";
+type WorkspaceTab = "overview" | "route" | "expenses" | "chat" | "analytics";
 
 export function TripWorkspaceShell({ tripId }: { tripId: string }) {
   const [workspace, setWorkspace] = useState<TripWorkspaceDTO | null>(null);
@@ -50,8 +58,19 @@ export function TripWorkspaceShell({ tripId }: { tripId: string }) {
   const [syncing, setSyncing] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
 
+  const [secretModalOpen, setSecretModalOpen] = useState(false);
+  const [secretCode, setSecretCode] = useState<string | null>(null);
+  const [secretVisible, setSecretVisible] = useState(false);
+  const [secretLoading, setSecretLoading] = useState(false);
+  const [copiedSecret, setCopiedSecret] = useState(false);
+
+  const [recoverCodeInput, setRecoverCodeInput] = useState("");
+  const [recoverBusy, setRecoverBusy] = useState(false);
+  const [recoverError, setRecoverError] = useState<string | null>(null);
+
   const eventVersionRef = useRef<number>(0);
   const lastActivityAtRef = useRef<number>(Date.now());
+  const seenMessageCountRef = useRef<number | null>(null);
 
   const showNotify = useCallback(
     (message: string, tone: "info" | "error" = "info") => {
@@ -70,6 +89,9 @@ export function TripWorkspaceShell({ tripId }: { tripId: string }) {
         const data = await apiClient.getWorkspace(tripId);
         setWorkspace(data);
         eventVersionRef.current = data.trip.eventVersion;
+        if (seenMessageCountRef.current === null) {
+          seenMessageCountRef.current = data.messages.length;
+        }
         setLoadError(null);
         setNeedsJoinCode(false);
       } catch (err) {
@@ -215,6 +237,69 @@ export function TripWorkspaceShell({ tripId }: { tripId: string }) {
     }
   }
 
+  useEffect(() => {
+    if (!workspace) return;
+    if (activeTab === "chat") {
+      seenMessageCountRef.current = workspace.messages.length;
+    }
+  }, [activeTab, workspace]);
+
+  async function openSecretCodeModal() {
+    setSecretModalOpen(true);
+    setSecretVisible(false);
+    setCopiedSecret(false);
+    if (secretCode) return;
+    setSecretLoading(true);
+    try {
+      const info = await apiClient.getSessionInfo();
+      if (info.secretCode) {
+        setSecretCode(info.secretCode);
+      } else {
+        const created = await apiClient.ensureSession();
+        setSecretCode(created.secretCode);
+      }
+    } catch (err) {
+      showNotify(
+        err instanceof Error ? err.message : "Could not load your secret login code",
+        "error",
+      );
+    } finally {
+      setSecretLoading(false);
+    }
+  }
+
+  async function copySecretCode() {
+    if (!secretCode) return;
+    try {
+      await navigator.clipboard.writeText(secretCode);
+      setCopiedSecret(true);
+      setTimeout(() => setCopiedSecret(false), 2000);
+    } catch {
+      showNotify(`Secret Code: ${secretCode}`);
+    }
+  }
+
+  async function handleRecoverFromGate(e: React.FormEvent) {
+    e.preventDefault();
+    if (!recoverCodeInput.trim()) return;
+    setRecoverBusy(true);
+    setRecoverError(null);
+    try {
+      const res = await apiClient.recoverBySecretCode(recoverCodeInput);
+      clearCachedTrips();
+      setCachedTrips(res.trips);
+      setSecretCode(res.secretCode);
+      setRecoverCodeInput("");
+      await fetchWorkspace();
+    } catch (err) {
+      setRecoverError(
+        err instanceof Error ? err.message : "Could not log in with that secret code",
+      );
+    } finally {
+      setRecoverBusy(false);
+    }
+  }
+
   async function copyCode() {
     if (!workspace) return;
     const url = `${window.location.origin}/join/${workspace.trip.inviteCode}`;
@@ -251,11 +336,45 @@ export function TripWorkspaceShell({ tripId }: { tripId: string }) {
       <div className="min-h-screen bg-[var(--bg-canvas)] flex items-center justify-center px-4">
         <Card className="max-w-md w-full p-6 text-center space-y-4">
           <h1 className="text-lg font-semibold">
-            {needsJoinCode ? "Join Trip to Access Workspace" : "Unable to Load Trip"}
+            {needsJoinCode ? "Join or Log In to Access Workspace" : "Unable to Load Trip"}
           </h1>
           <p className="text-xs text-[var(--text-muted)]">
             {loadError ?? "Trip could not be found."}
           </p>
+
+          {needsJoinCode && (
+            <form
+              onSubmit={handleRecoverFromGate}
+              className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3.5 text-left space-y-2.5"
+            >
+              <div className="text-xs font-semibold flex items-center gap-1.5 text-[var(--text-primary)]">
+                <KeyRound className="h-3.5 w-3.5 text-cyan-400" />
+                Already a member on another browser?
+              </div>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                Enter your Secret Login Code to restore your session and all of your trips.
+              </p>
+              <Input
+                required
+                placeholder="TSK-XXXX-XXXX-XXXX"
+                value={recoverCodeInput}
+                onChange={(e) => setRecoverCodeInput(e.target.value.toUpperCase())}
+                className="font-mono-num uppercase"
+              />
+              {recoverError && (
+                <p className="text-[11px] text-rose-400">{recoverError}</p>
+              )}
+              <Button
+                type="submit"
+                size="sm"
+                className="w-full"
+                disabled={recoverBusy}
+              >
+                {recoverBusy ? "Restoring session..." : "Login with Secret Code"}
+              </Button>
+            </form>
+          )}
+
           <div className="flex justify-center gap-2">
             <Link href="/">
               <Button variant="secondary">Back to Home</Button>
@@ -267,7 +386,11 @@ export function TripWorkspaceShell({ tripId }: { tripId: string }) {
     );
   }
 
-  const { trip, members, stops, legs, currentMember } = workspace;
+  const { trip, members, stops, legs, currentMember, messages } = workspace;
+  const unreadChatCount =
+    activeTab === "chat" || seenMessageCountRef.current === null
+      ? 0
+      : Math.max(0, messages.length - seenMessageCountRef.current);
 
   const perms = evaluateTripPermissions({
     tripStatus: trip.status,
@@ -281,10 +404,17 @@ export function TripWorkspaceShell({ tripId }: { tripId: string }) {
     id: WorkspaceTab;
     label: string;
     icon: typeof LayoutDashboard;
+    badgeCount?: number;
   }> = [
     { id: "overview", label: "Overview", icon: LayoutDashboard },
     { id: "route", label: "Route", icon: MapPin },
     { id: "expenses", label: "Expenses", icon: Receipt },
+    {
+      id: "chat",
+      label: "Chat",
+      icon: MessageSquare,
+      badgeCount: unreadChatCount,
+    },
     { id: "analytics", label: "Settle", icon: BarChart3 },
   ];
 
@@ -357,6 +487,16 @@ export function TripWorkspaceShell({ tripId }: { tripId: string }) {
 
             <button
               type="button"
+              onClick={openSecretCodeModal}
+              title="View your secret login code for cross-browser access"
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 sm:px-3 text-xs font-medium hover:opacity-90 cursor-pointer"
+            >
+              <KeyRound className="h-3.5 w-3.5 text-amber-400" />
+              <span className="hidden sm:inline">My Code</span>
+            </button>
+
+            <button
+              type="button"
               onClick={copyCode}
               title="Copy shareable invite link"
               className="hidden sm:inline-flex h-9 items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 text-xs font-medium hover:opacity-90 cursor-pointer"
@@ -409,6 +549,11 @@ export function TripWorkspaceShell({ tripId }: { tripId: string }) {
                 >
                   <Icon className="h-3.5 w-3.5" />
                   {tab.label}
+                  {Boolean(tab.badgeCount && tab.badgeCount > 0) && (
+                    <span className="rounded-full bg-emerald-400 px-1.5 py-0.2 text-[10px] font-bold text-slate-950 font-mono-num">
+                      {tab.badgeCount}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -445,7 +590,26 @@ export function TripWorkspaceShell({ tripId }: { tripId: string }) {
       )}
 
       {/* Main Content */}
-      <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6">
+      <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6 space-y-4">
+        {currentMember?.status === "LEFT" && (
+          <div className="rounded-2xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-300 flex items-center gap-2.5">
+            <UserMinus className="h-4 w-4 shrink-0 text-amber-400" />
+            <span>
+              You left this trip early
+              {currentMember.leftAt
+                ? ` on ${new Date(currentMember.leftAt).toLocaleString("en-IN", {
+                    day: "numeric",
+                    month: "short",
+                    hour: "2-digit",
+                    minute: "2-digit",
+                    timeZone: trip.timezone,
+                  })}`
+                : ""}
+              . New expenses after you left won&apos;t include you, and you can still chat and settle your balance.
+            </span>
+          </div>
+        )}
+
         {activeTab === "overview" && (
           <OverviewTab
             workspace={workspace}
@@ -478,6 +642,13 @@ export function TripWorkspaceShell({ tripId }: { tripId: string }) {
             onNotify={showNotify}
           />
         )}
+        {activeTab === "chat" && (
+          <ChatTab
+            workspace={workspace}
+            onWorkspaceUpdated={handleWorkspaceUpdated}
+            onNotify={showNotify}
+          />
+        )}
         {activeTab === "analytics" && (
           <AnalyticsSettlementTab
             workspace={workspace}
@@ -505,7 +676,7 @@ export function TripWorkspaceShell({ tripId }: { tripId: string }) {
 
       {/* Mobile Bottom Nav */}
       <nav className="fixed bottom-0 inset-x-0 z-30 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 backdrop-blur-md sm:hidden no-print">
-        <div className="grid grid-cols-4">
+        <div className="grid grid-cols-5">
           {tabs.map((tab) => {
             const Icon = tab.icon;
             const active = activeTab === tab.id;
@@ -514,17 +685,89 @@ export function TripWorkspaceShell({ tripId }: { tripId: string }) {
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`flex flex-col items-center justify-center py-2.5 text-[11px] font-medium cursor-pointer ${
+                className={`relative flex flex-col items-center justify-center py-2.5 text-[11px] font-medium cursor-pointer ${
                   active ? "text-cyan-400" : "text-[var(--text-muted)]"
                 }`}
               >
                 <Icon className="h-4 w-4 mb-0.5" />
                 {tab.label}
+                {Boolean(tab.badgeCount && tab.badgeCount > 0) && (
+                  <span className="absolute top-1.5 right-3 h-2 w-2 rounded-full bg-emerald-400" />
+                )}
               </button>
             );
           })}
         </div>
       </nav>
+
+      {/* Secret Login Code Modal */}
+      <Modal
+        open={secretModalOpen}
+        onClose={() => setSecretModalOpen(false)}
+        title="Your Secret Login Code"
+        subtitle="Use this code to log in from any other browser or restore all of your trips if browser cache/cookies are cleared."
+      >
+        <div className="space-y-4">
+          <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4">
+            <div className="text-[11px] font-medium text-amber-300 mb-1.5">
+              Personal Cross-Browser Recovery Key
+            </div>
+            {secretLoading ? (
+              <div className="text-xs text-[var(--text-muted)]">Loading code...</div>
+            ) : secretCode ? (
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono-num text-base sm:text-lg font-bold tracking-wider text-[var(--text-primary)]">
+                  {secretVisible ? secretCode : "TSK-••••-••••-••••"}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => setSecretVisible((v) => !v)}
+                  >
+                    {secretVisible ? (
+                      <>
+                        <EyeOff className="h-3.5 w-3.5" />
+                        Hide
+                      </>
+                    ) : (
+                      <>
+                        <Eye className="h-3.5 w-3.5" />
+                        Reveal
+                      </>
+                    )}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={copySecretCode}
+                  >
+                    {copiedSecret ? (
+                      <>
+                        <Check className="h-3.5 w-3.5" />
+                        Copied
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" />
+                        Copy
+                      </>
+                    )}
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <div className="text-xs text-[var(--text-muted)]">
+                Could not retrieve secret code.
+              </div>
+            )}
+          </div>
+          <p className="text-xs text-[var(--text-muted)]">
+            Keep this code private — anyone with it can access all trips linked to your session and restore your memberships, roles, and trip list on another device.
+          </p>
+        </div>
+      </Modal>
 
       {/* Shared Quick Expense Modal */}
       <ExpenseModal

@@ -8,6 +8,8 @@ import {
   Crown,
   Edit3,
   Lock,
+  LogOut,
+  RotateCcw,
   Settings,
   Shield,
   Unlock,
@@ -79,6 +81,11 @@ export function OverviewTab({
   const [memberEntryStopId, setMemberEntryStopId] = useState("");
   const [memberExitStopId, setMemberExitStopId] = useState("");
   const [savingMember, setSavingMember] = useState(false);
+  const [leavingTarget, setLeavingTarget] = useState<TripMemberDTO | null>(null);
+  const [leaveDateTime, setLeaveDateTime] = useState("");
+  const [leaveExitStopId, setLeaveExitStopId] = useState("");
+  const [savingLeave, setSavingLeave] = useState(false);
+  const [reactivatingId, setReactivatingId] = useState<string | null>(null);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [tripName, setTripName] = useState(trip.name);
@@ -123,6 +130,63 @@ export function OverviewTab({
       setTimeout(() => setCopiedInvite(false), 2000);
     } catch {
       onNotify(`Invite code: ${trip.inviteCode}`);
+    }
+  }
+
+  function openLeaveModal(target: TripMemberDTO) {
+    setLeavingTarget(target);
+    setLeaveDateTime(formatDateTimeInputInZone(new Date(), trip.timezone));
+    setLeaveExitStopId(target.exitStopId ?? "");
+  }
+
+  async function handleConfirmLeave(e: React.FormEvent) {
+    e.preventDefault();
+    if (!leavingTarget) return;
+    setSavingLeave(true);
+    try {
+      const next = await apiClient.updateMember(trip.id, leavingTarget.id, {
+        status: "LEFT",
+        leftAt: leaveDateTime
+          ? zonedDateTimeInputToUtcIso(leaveDateTime, trip.timezone)
+          : new Date().toISOString(),
+        exitStopId: leaveExitStopId || null,
+      });
+      broadcastTripUpdate(trip.id, next.trip.eventVersion);
+      onWorkspaceUpdated(next);
+      const wasSelf = leavingTarget.id === currentMember?.id;
+      const targetName = leavingTarget.displayName;
+      setLeavingTarget(null);
+      onNotify(
+        wasSelf
+          ? "You have left the trip early. Future expenses won't include you."
+          : `${targetName} marked as left.`,
+      );
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? err.message : "Could not update leave status",
+        "error",
+      );
+    } finally {
+      setSavingLeave(false);
+    }
+  }
+
+  async function handleReactivateMember(target: TripMemberDTO) {
+    setReactivatingId(target.id);
+    try {
+      const next = await apiClient.updateMember(trip.id, target.id, {
+        status: "ACTIVE",
+      });
+      broadcastTripUpdate(trip.id, next.trip.eventVersion);
+      onWorkspaceUpdated(next);
+      onNotify(`${target.displayName} marked active again`);
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? err.message : "Could not reactivate member",
+        "error",
+      );
+    } finally {
+      setReactivatingId(null);
     }
   }
 
@@ -558,16 +622,56 @@ export function OverviewTab({
                       </div>
                     </div>
 
-                    {canEdit && (
-                      <button
-                        type="button"
-                        onClick={() => openMemberEditor(memberObj)}
-                        title="Manage member"
-                        className="rounded-lg border border-[var(--border-subtle)] p-2 text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] cursor-pointer"
-                      >
-                        <Edit3 className="h-3.5 w-3.5" />
-                      </button>
-                    )}
+                    <div className="flex flex-wrap items-center justify-end gap-2">
+                      {isMe && perms.canLeaveSelf && (
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          onClick={() => openLeaveModal(memberObj)}
+                        >
+                          <LogOut className="h-3.5 w-3.5" />
+                          Leave Trip
+                        </Button>
+                      )}
+
+                      {!isMe &&
+                        perms.canManageMembers &&
+                        !memberObj.isCreator &&
+                        trip.status === "ACTIVE" &&
+                        (memberObj.status === "ACTIVE" ? (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => openLeaveModal(memberObj)}
+                          >
+                            <UserMinus className="h-3.5 w-3.5 text-amber-400" />
+                            Mark Left
+                          </Button>
+                        ) : (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            disabled={reactivatingId === memberObj.id}
+                            onClick={() => handleReactivateMember(memberObj)}
+                          >
+                            <RotateCcw className="h-3.5 w-3.5 text-emerald-400" />
+                            {reactivatingId === memberObj.id
+                              ? "Updating..."
+                              : "Reactivate"}
+                          </Button>
+                        ))}
+
+                      {canEdit && (
+                        <button
+                          type="button"
+                          onClick={() => openMemberEditor(memberObj)}
+                          title="Manage member"
+                          className="rounded-lg border border-[var(--border-subtle)] p-2 text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] cursor-pointer"
+                        >
+                          <Edit3 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
               );
@@ -773,16 +877,122 @@ export function OverviewTab({
             </>
           )}
 
-          <div className="flex justify-end gap-2 pt-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+            <div>
+              {editingMember &&
+                editingMember.id === currentMember?.id &&
+                perms.canLeaveSelf && (
+                  <Button
+                    type="button"
+                    variant="danger"
+                    size="sm"
+                    onClick={() => {
+                      const target = editingMember;
+                      setEditingMember(null);
+                      openLeaveModal(target);
+                    }}
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    Leave Trip Early
+                  </Button>
+                )}
+            </div>
+            <div className="flex gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => setEditingMember(null)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" disabled={savingMember}>
+                {savingMember ? "Saving..." : "Save Changes"}
+              </Button>
+            </div>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Leave Trip Early / Mark Member Left Modal */}
+      <Modal
+        open={Boolean(leavingTarget)}
+        onClose={() => setLeavingTarget(null)}
+        title={
+          leavingTarget?.id === currentMember?.id
+            ? "Leave Trip Early"
+            : `Mark ${leavingTarget?.displayName ?? "Member"} as Left`
+        }
+        subtitle="Any expenses incurred after the leave time or exit stop will automatically exclude them."
+      >
+        <form onSubmit={handleConfirmLeave} className="space-y-4">
+          <div>
+            <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
+              Exits Route At Stop (optional)
+            </label>
+            <Select
+              value={leaveExitStopId}
+              onChange={(e) => setLeaveExitStopId(e.target.value)}
+            >
+              <option value="">Leave Immediately (by timestamp only)</option>
+              {stops.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.orderIndex + 1}. {stopNameById.get(s.id)}
+                </option>
+              ))}
+            </Select>
+            {leaveExitStopId && (() => {
+              const st = stops.find((s) => s.id === leaveExitStopId);
+              if (!st || (!st.departureAt && !st.arrivalAt)) return null;
+              return (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setLeaveDateTime(
+                      formatDateTimeInputInZone(
+                        st.departureAt ?? st.arrivalAt,
+                        trip.timezone,
+                      ),
+                    )
+                  }
+                  className="mt-1 text-[11px] text-cyan-400 hover:underline cursor-pointer"
+                >
+                  Sync leave time to {st.name} schedule
+                </button>
+              );
+            })()}
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
+              Leave Date &amp; Time ({trip.timezone})
+            </label>
+            <Input
+              type="datetime-local"
+              required
+              value={leaveDateTime}
+              onChange={(e) => setLeaveDateTime(e.target.value)}
+            />
+          </div>
+
+          <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-[11px] text-amber-200">
+            Past expenses and existing shares stay untouched so everyone can settle balances cleanly.
+          </div>
+
+          <div className="flex justify-end gap-2">
             <Button
               type="button"
               variant="ghost"
-              onClick={() => setEditingMember(null)}
+              onClick={() => setLeavingTarget(null)}
             >
               Cancel
             </Button>
-            <Button type="submit" disabled={savingMember}>
-              {savingMember ? "Saving..." : "Save Changes"}
+            <Button type="submit" variant="danger" disabled={savingLeave}>
+              <LogOut className="h-3.5 w-3.5" />
+              {savingLeave
+                ? "Updating..."
+                : leavingTarget?.id === currentMember?.id
+                  ? "Confirm Leave Trip"
+                  : "Mark as Left"}
             </Button>
           </div>
         </form>

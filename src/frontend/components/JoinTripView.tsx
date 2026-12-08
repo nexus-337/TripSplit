@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Calendar, MapPin, Users } from "lucide-react";
-import { apiClient } from "@/frontend/lib/api-client";
+import { apiClient, clearCachedTrips } from "@/frontend/lib/api-client";
 import { ThemeToggle } from "./ThemeToggle";
 import { Badge, Button, Card, Input } from "./ui/Primitives";
 
@@ -51,6 +51,7 @@ export function JoinTripView({ inviteCode }: { inviteCode: string }) {
         email,
         upiId,
       });
+      clearCachedTrips();
       router.push(`/trips/${res.tripId}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not join trip");

@@ -17,6 +17,7 @@ import type {
 } from "@/contracts/types";
 import { resolvePermissionsPolicy } from "@/domain/permissions";
 import { getDb, schema } from "@/server/db";
+import { ensureUserAccount } from "./accountService";
 import { AppError } from "./errors";
 import { geocodeStopName } from "./geocodeService";
 import {
@@ -51,7 +52,7 @@ function isInviteCodeUniqueViolation(err: unknown): boolean {
 export async function createTrip(
   input: CreateTripInput,
   sessionUserId: string,
-): Promise<{ tripId: string; inviteCode: string }> {
+): Promise<{ tripId: string; inviteCode: string; secretCode: string }> {
   const db = getDb();
 
   const [originCoords, destCoords] = await Promise.all([
@@ -192,6 +193,8 @@ export async function createTrip(
           });
         }
 
+        const account = await ensureUserAccount(tx, sessionUserId);
+
         await recordActivity(tx, {
           tripId: trip.id,
           actorMemberId: creator.id,
@@ -200,7 +203,11 @@ export async function createTrip(
           summary: `${creator.displayName} created ${input.tripType === "ROUND_TRIP" ? "round trip" : "trip"} "${trip.name}" (${trip.origin} → ${trip.destination})`,
         });
 
-        return { tripId: trip.id, inviteCode: trip.inviteCode };
+        return {
+          tripId: trip.id,
+          inviteCode: trip.inviteCode,
+          secretCode: account.secretCode,
+        };
       });
     } catch (err) {
       if (attempt < 4 && isInviteCodeUniqueViolation(err)) {
@@ -216,7 +223,7 @@ export async function createTrip(
 export async function createDemoRajasthanTrip(
   sessionUserId: string,
   options?: { fixedInviteCode?: string },
-): Promise<{ tripId: string; inviteCode: string }> {
+): Promise<{ tripId: string; inviteCode: string; secretCode: string }> {
   const db = getDb();
   const maxAttempts = options?.fixedInviteCode ? 1 : 5;
 
@@ -593,7 +600,42 @@ export async function createDemoRajasthanTrip(
       },
     ]);
 
-        return { tripId: trip.id, inviteCode: trip.inviteCode };
+    await tx.insert(schema.tripMessages).values([
+      {
+        tripId: trip.id,
+        senderMemberId: aman.id,
+        body: "Welcome to Rajasthan Heritage Loop! Check the Route tab for timings and pins.",
+        createdAt: new Date("2026-12-01T09:15:00+05:30"),
+      },
+      {
+        tripId: trip.id,
+        senderMemberId: karan.id,
+        body: "Taking my solo bike ride from Delhi to Jaipur — set as a parallel mode on Leg 1.",
+        createdAt: new Date("2026-12-01T09:30:00+05:30"),
+      },
+      {
+        tripId: trip.id,
+        senderMemberId: riya.id,
+        body: "Booked Chokhi Dhani dinner for Day 2. Neha won't be billed since she joins in Pushkar!",
+        createdAt: new Date("2026-12-02T18:00:00+05:30"),
+      },
+      {
+        tripId: trip.id,
+        senderMemberId: neha.id,
+        body: "Just joined at Pushkar for Day 4! Excited for the sunset ghats and scooter ride.",
+        createdAt: new Date("2026-12-04T10:45:00+05:30"),
+      },
+    ]);
+
+        const secretCode =
+          sessionUserId === "demo-canonical-seed"
+            ? ""
+            : (await ensureUserAccount(tx, sessionUserId)).secretCode;
+        return {
+          tripId: trip.id,
+          inviteCode: trip.inviteCode,
+          secretCode,
+        };
       });
     } catch (err) {
       if (attempt < maxAttempts - 1 && isInviteCodeUniqueViolation(err)) {
@@ -694,11 +736,17 @@ export async function getInvitePreview(inviteCode: string) {
 export async function joinTripByInviteCode(
   input: JoinTripInput,
   sessionUserId: string,
-): Promise<{ tripId: string; member: TripMemberDTO; alreadyMember: boolean }> {
+): Promise<{
+  tripId: string;
+  member: TripMemberDTO;
+  alreadyMember: boolean;
+  secretCode: string;
+}> {
   const db = getDb();
   const normalized = input.inviteCode.trim().toUpperCase();
 
   return db.transaction(async (tx) => {
+    const account = await ensureUserAccount(tx, sessionUserId);
     const [trip] = await tx
       .select()
       .from(schema.trips)
@@ -726,6 +774,7 @@ export async function joinTripByInviteCode(
         tripId: trip.id,
         member: mapMemberRow(existing),
         alreadyMember: true,
+        secretCode: account.secretCode,
       };
     }
 
@@ -775,6 +824,7 @@ export async function joinTripByInviteCode(
           tripId: trip.id,
           member: mapMemberRow(concurrentExisting),
           alreadyMember: true,
+          secretCode: account.secretCode,
         };
       }
       throw new AppError(409, "JOIN_CONFLICT", "Could not join trip due to a concurrent update.");
@@ -793,6 +843,7 @@ export async function joinTripByInviteCode(
       tripId: trip.id,
       member: mapMemberRow(created),
       alreadyMember: false,
+      secretCode: account.secretCode,
     };
   });
 }
@@ -1003,7 +1054,7 @@ export async function updateTripMember(
   const db = getDb();
 
   await db.transaction(async (tx) => {
-    const { member: actor, permissions } = await requireTripAndMember(
+    const { trip, member: actor, permissions } = await requireTripAndMember(
       tx,
       tripId,
       auth,
@@ -1016,22 +1067,6 @@ export async function updateTripMember(
         403,
         "ADMIN_REQUIRED",
         "Only an active Trip Admin can edit other members.",
-      );
-    }
-
-    const adminOnlyFieldsPresent =
-      input.role !== undefined ||
-      input.status !== undefined ||
-      input.joinedAt !== undefined ||
-      input.leftAt !== undefined ||
-      input.entryStopId !== undefined ||
-      input.exitStopId !== undefined;
-
-    if (!permissions.canManageMembers && adminOnlyFieldsPresent) {
-      throw new AppError(
-        403,
-        "ADMIN_REQUIRED",
-        "Only an active Trip Admin can change roles, join/leave status, or stop windows.",
       );
     }
 
@@ -1048,6 +1083,51 @@ export async function updateTripMember(
 
     if (!target) {
       throw new AppError(404, "MEMBER_NOT_FOUND", "Trip member not found");
+    }
+
+    const wantsSelfLeave = isSelf && input.status === "LEFT";
+
+    if (!permissions.canManageMembers) {
+      const adminOnlyAlwaysBlocked =
+        input.role !== undefined ||
+        input.joinedAt !== undefined ||
+        input.entryStopId !== undefined ||
+        input.status === "ACTIVE";
+
+      if (adminOnlyAlwaysBlocked) {
+        throw new AppError(
+          403,
+          "ADMIN_REQUIRED",
+          "Only an active Trip Admin can change roles, join windows, or reactivate members.",
+        );
+      }
+
+      if (
+        (input.leftAt !== undefined || input.exitStopId !== undefined) &&
+        !wantsSelfLeave
+      ) {
+        throw new AppError(
+          403,
+          "ADMIN_REQUIRED",
+          "Only an active Trip Admin can edit exit bounds without leaving.",
+        );
+      }
+
+      if (wantsSelfLeave && trip.status !== "ACTIVE") {
+        throw new AppError(
+          400,
+          "TRIP_CLOSED",
+          "This trip is closed. Reopen it as Admin before changing participation.",
+        );
+      }
+
+      if (wantsSelfLeave && target.status === "LEFT") {
+        throw new AppError(
+          400,
+          "ALREADY_LEFT",
+          "You have already left this trip.",
+        );
+      }
     }
 
     // Immutable Trip Creator invariants
@@ -1164,9 +1244,11 @@ export async function updateTripMember(
 
     const statusChangeMsg =
       input.status === "LEFT" && target.status !== "LEFT"
-        ? `${target.displayName} was marked as left (excluded from subsequent expenses)`
+        ? isSelf
+          ? `${target.displayName} left the trip early (excluded from subsequent expenses)`
+          : `${actor.displayName} marked ${target.displayName} as left (excluded from subsequent expenses)`
         : input.status === "ACTIVE" && target.status === "LEFT"
-          ? `${target.displayName} was marked active again`
+          ? `${actor.displayName} marked ${target.displayName} active again`
           : input.role && input.role !== target.role
             ? `${actor.displayName} changed ${target.displayName}'s role to ${input.role}`
             : `${actor.displayName} updated ${target.displayName}'s profile`;

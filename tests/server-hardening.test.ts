@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { upsertBoundedDemoActorMap, MAX_DEMO_ACTOR_COOKIE_ENTRIES } from "../src/server/auth/session";
+import {
+  generateSecretLoginCode,
+  MAX_DEMO_ACTOR_COOKIE_ENTRIES,
+  normalizeSecretLoginCode,
+  upsertBoundedDemoActorMap,
+} from "../src/server/auth/session";
 import { enforceRateLimit } from "../src/server/http/rateLimit";
 import { handleApiError, requireUuidParam } from "../src/server/http/routeHandler";
 import { escapeCsvCell } from "../src/server/services/settlementService";
@@ -59,5 +64,13 @@ describe("server security & hardening utilities", () => {
     enforceRateLimit({ key, limit: 2, windowMs: 60_000 });
     enforceRateLimit({ key, limit: 2, windowMs: 60_000 });
     expect(() => enforceRateLimit({ key, limit: 2, windowMs: 60_000 })).toThrow();
+  });
+
+  it("generates and normalizes cross-browser secret login codes", () => {
+    const code = generateSecretLoginCode();
+    expect(code).toMatch(/^TSK-[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+    const compact = code.replace(/-/g, "").toLowerCase();
+    expect(normalizeSecretLoginCode(`  ${compact}  `)).toBe(code);
+    expect(normalizeSecretLoginCode(code.slice(4).toLowerCase())).toBe(code);
   });
 });

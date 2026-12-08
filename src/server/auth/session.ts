@@ -6,6 +6,26 @@ export const SESSION_COOKIE_NAME = "tripsplit_sid";
 export const DEMO_ACTOR_COOKIE_NAME = "tripsplit_demo_actor";
 export const MAX_DEMO_ACTOR_COOKIE_ENTRIES = 12;
 
+const SECRET_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+export function generateSecretLoginCode(): string {
+  const bytes = crypto.randomBytes(12);
+  let chars = "";
+  for (let i = 0; i < 12; i++) {
+    chars += SECRET_CODE_ALPHABET[bytes[i] % SECRET_CODE_ALPHABET.length];
+  }
+  return `TSK-${chars.slice(0, 4)}-${chars.slice(4, 8)}-${chars.slice(8, 12)}`;
+}
+
+export function normalizeSecretLoginCode(raw: string): string {
+  const cleaned = raw.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const body = cleaned.startsWith("TSK") ? cleaned.slice(3) : cleaned;
+  if (body.length === 12) {
+    return `TSK-${body.slice(0, 4)}-${body.slice(4, 8)}-${body.slice(8, 12)}`;
+  }
+  return raw.trim().toUpperCase();
+}
+
 function getSecret(): string {
   const secret = process.env.SESSION_SECRET;
   if (secret && secret.length >= 16) {

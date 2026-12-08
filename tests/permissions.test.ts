@@ -6,6 +6,8 @@ import {
 } from "../src/domain/permissions";
 import { evaluateMemberEligibility } from "../src/domain/eligibility";
 import {
+  buildGoogleMapsLegUrl,
+  buildGoogleMapsRouteUrls,
   computeCurrentTripStage,
   findNearestStop,
   planRouteReorder,
@@ -130,6 +132,48 @@ describe("permissions domain (RBAC & lifecycle overrides)", () => {
     expect(
       closedCreator.canRecordSettlement({ fromMemberId: "karan", toMemberId: "aman" }),
     ).toBe(true);
+  });
+
+  it("evaluates canLeaveSelf and canSendMessage correctly across roles and statuses", () => {
+    const activeCreator = evaluateTripPermissions({
+      tripStatus: "ACTIVE",
+      preset: "BALANCED",
+      member: creator,
+    });
+    expect(activeCreator.canLeaveSelf).toBe(false);
+    expect(activeCreator.canSendMessage).toBe(true);
+
+    const activeMember = evaluateTripPermissions({
+      tripStatus: "ACTIVE",
+      preset: "BALANCED",
+      member,
+    });
+    expect(activeMember.canLeaveSelf).toBe(true);
+    expect(activeMember.canSendMessage).toBe(true);
+
+    const activeAdmin = evaluateTripPermissions({
+      tripStatus: "ACTIVE",
+      preset: "BALANCED",
+      member: admin,
+    });
+    expect(activeAdmin.canLeaveSelf).toBe(true);
+    expect(activeAdmin.canSendMessage).toBe(true);
+
+    const leftMember = evaluateTripPermissions({
+      tripStatus: "ACTIVE",
+      preset: "BALANCED",
+      member: leftAdmin,
+    });
+    expect(leftMember.canLeaveSelf).toBe(false);
+    expect(leftMember.canSendMessage).toBe(true);
+
+    const closedMember = evaluateTripPermissions({
+      tripStatus: "CLOSED",
+      preset: "BALANCED",
+      member,
+    });
+    expect(closedMember.canLeaveSelf).toBe(false);
+    expect(closedMember.canSendMessage).toBe(true);
   });
 
   it("resolves CUSTOM policies safely with BALANCED fallback fields", () => {
@@ -331,5 +375,66 @@ describe("unified stop + timestamp eligibility & round-trip domain", () => {
       now: new Date("2026-12-07T06:00:00Z"),
     });
     expect(stage.statusLabel).toBe("Day 3 of 6");
+  });
+
+  it("builds valid Google Maps single-leg and multi-stop URLs with phase and waypoint limits", () => {
+    const legUrl = buildGoogleMapsLegUrl({
+      from: { name: "Delhi", lat: 28.6139, lng: 77.209 },
+      to: { name: "Jaipur", lat: null, lng: null },
+      travelMode: "BIKE",
+    });
+    const parsedLeg = new URL(legUrl);
+    expect(parsedLeg.searchParams.get("origin")).toBe("28.6139,77.209");
+    expect(parsedLeg.searchParams.get("destination")).toBe("Jaipur");
+    expect(parsedLeg.searchParams.get("travelmode")).toBe("two-wheeler");
+
+    const trainLeg = new URL(
+      buildGoogleMapsLegUrl({
+        from: { name: "Delhi", lat: 28.6139, lng: 77.209 },
+        to: { name: "Jaipur", lat: 26.9124, lng: 75.7873 },
+        travelMode: "TRAIN",
+      }),
+    );
+    expect(trainLeg.searchParams.get("travelmode")).toBe("transit");
+
+    const roundStops = [
+      { id: "s1", name: "Delhi", lat: 28.6, lng: 77.2, legPhase: "OUTBOUND" as const, stopRole: "ORIGIN" as const },
+      { id: "s2", name: "Jaipur", lat: 26.9, lng: 75.7, legPhase: "OUTBOUND" as const, stopRole: "INTERMEDIATE" as const },
+      { id: "s3", name: "Udaipur", lat: 24.5, lng: 73.7, legPhase: "OUTBOUND" as const, stopRole: "DESTINATION" as const },
+      { id: "s4", name: "Kota", lat: 25.2, lng: 75.8, legPhase: "RETURN" as const, stopRole: "RETURN_STOP" as const },
+      { id: "s5", name: "Delhi", lat: 28.6, lng: 77.2, legPhase: "RETURN" as const, stopRole: "RETURN_HOME" as const },
+    ];
+    const roundLegs = [
+      { fromStopId: "s1", toStopId: "s2", legPhase: "OUTBOUND" as const, travelMode: "TRAIN" as const },
+      { fromStopId: "s2", toStopId: "s3", legPhase: "OUTBOUND" as const, travelMode: "CAR" as const },
+      { fromStopId: "s3", toStopId: "s4", legPhase: "RETURN" as const, travelMode: "CAR" as const },
+      { fromStopId: "s4", toStopId: "s5", legPhase: "RETURN" as const, travelMode: "BUS" as const },
+    ];
+
+    const returnUrls = buildGoogleMapsRouteUrls({
+      stops: roundStops,
+      legs: roundLegs,
+      phaseFilter: "RETURN",
+    });
+    expect(returnUrls).toHaveLength(1);
+    const parsedReturn = new URL(returnUrls[0].url);
+    expect(parsedReturn.searchParams.get("origin")).toBe("24.5,73.7");
+    expect(parsedReturn.searchParams.get("waypoints")).toBe("25.2,75.8");
+    expect(parsedReturn.searchParams.get("destination")).toBe("28.6,77.2");
+    expect(parsedReturn.searchParams.get("travelmode")).toBe("driving");
+
+    // 13 stops should split into 2 overlapping Google Maps URLs (max 11 stops per link)
+    const longStops = Array.from({ length: 13 }, (_, idx) => ({
+      id: `p${idx + 1}`,
+      name: `Stop ${idx + 1}`,
+      lat: null,
+      lng: null,
+      legPhase: "OUTBOUND" as const,
+      stopRole: idx === 0 ? ("ORIGIN" as const) : idx === 12 ? ("DESTINATION" as const) : ("INTERMEDIATE" as const),
+    }));
+    const longLinks = buildGoogleMapsRouteUrls({ stops: longStops, legs: [] });
+    expect(longLinks).toHaveLength(2);
+    expect(longLinks[0].stopCount).toBe(11);
+    expect(longLinks[1].stopCount).toBe(3);
   });
 });
