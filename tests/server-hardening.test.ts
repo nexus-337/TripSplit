@@ -1,12 +1,22 @@
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import {
+  createSessionToken,
+  decryptSecretLoginCode,
+  encryptSecretLoginCode,
   generateSecretLoginCode,
+  hashSecretLoginCode,
   MAX_DEMO_ACTOR_COOKIE_ENTRIES,
   normalizeSecretLoginCode,
   upsertBoundedDemoActorMap,
+  verifySessionToken,
 } from "../src/server/auth/session";
-import { enforceRateLimit } from "../src/server/http/rateLimit";
-import { handleApiError, requireUuidParam } from "../src/server/http/routeHandler";
+import { enforceRateLimit, getClientIp } from "../src/server/http/rateLimit";
+import {
+  handleApiError,
+  parseJsonBody,
+  requireUuidParam,
+} from "../src/server/http/routeHandler";
 import { escapeCsvCell } from "../src/server/services/settlementService";
 
 describe("server security & hardening utilities", () => {
@@ -66,11 +76,53 @@ describe("server security & hardening utilities", () => {
     expect(() => enforceRateLimit({ key, limit: 2, windowMs: 60_000 })).toThrow();
   });
 
-  it("generates and normalizes cross-browser secret login codes", () => {
+  it("generates, encrypts, hashes, and normalizes cross-browser secret login codes", () => {
     const code = generateSecretLoginCode();
     expect(code).toMatch(/^TSK-[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/);
     const compact = code.replace(/-/g, "").toLowerCase();
     expect(normalizeSecretLoginCode(`  ${compact}  `)).toBe(code);
     expect(normalizeSecretLoginCode(code.slice(4).toLowerCase())).toBe(code);
+
+    const encrypted = encryptSecretLoginCode(code);
+    expect(encrypted).not.toContain(code);
+    expect(decryptSecretLoginCode(encrypted)).toBe(code);
+    expect(hashSecretLoginCode(compact)).toBe(hashSecretLoginCode(code));
+  });
+
+  it("verifies expiring versioned session tokens, client IP extraction, and JSON Content-Type", async () => {
+    const token = createSessionToken("user-123", 3, 60);
+    expect(verifySessionToken(token)).toMatchObject({
+      userId: "user-123",
+      tokenVersion: 3,
+    });
+    expect(verifySessionToken(createSessionToken("user-123", 1, -10))).toBeNull();
+    expect(verifySessionToken(`${token}tampered`)).toBeNull();
+
+    const spoofedReq = new Request("http://localhost/api/test", {
+      headers: {
+        "x-forwarded-for": "1.2.3.4, 198.51.100.22",
+      },
+    });
+    expect(getClientIp(spoofedReq)).toBe("198.51.100.22");
+
+    const vercelReq = new Request("http://localhost/api/test", {
+      headers: {
+        "x-forwarded-for": "1.2.3.4",
+        "x-vercel-forwarded-for": "203.0.113.9",
+      },
+    });
+    expect(getClientIp(vercelReq)).toBe("203.0.113.9");
+
+    const badContentReq = new Request("http://localhost/api/test", {
+      method: "POST",
+      headers: { "content-type": "text/plain" },
+      body: '{"x":1}',
+    });
+    await expect(
+      parseJsonBody(badContentReq, z.object({ x: z.number() })),
+    ).rejects.toMatchObject({ status: 415 });
+
+    const dupErr = Object.assign(new Error("duplicate"), { cause: { code: "23505" } });
+    expect(handleApiError(dupErr).status).toBe(409);
   });
 });

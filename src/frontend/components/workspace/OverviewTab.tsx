@@ -250,7 +250,7 @@ export function OverviewTab({
         displayName: memberName,
         upiId: memberUpi.trim() || null,
       };
-      if (perms.canManageMembers) {
+      if (perms.canManageMembers && trip.status === "ACTIVE") {
         if (!editingMember.isCreator) {
           payload.role = memberRole;
           payload.status = memberStatus;
@@ -480,14 +480,16 @@ export function OverviewTab({
           </Button>
           {perms.canEditTripSettings && (
             <>
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={openSettingsModal}
-              >
-                <Settings className="h-3.5 w-3.5" />
-                Trip Settings
-              </Button>
+              {trip.status === "ACTIVE" && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={openSettingsModal}
+                >
+                  <Settings className="h-3.5 w-3.5" />
+                  Trip Settings
+                </Button>
+              )}
               <Button
                 size="sm"
                 variant={trip.status === "ACTIVE" ? "emerald" : "secondary"}
@@ -722,9 +724,9 @@ export function OverviewTab({
         onClose={() => setEditingMember(null)}
         title={`Manage ${editingMember?.displayName ?? "Member"}`}
         subtitle={
-          perms.canManageMembers
+          perms.canManageMembers && trip.status === "ACTIVE"
             ? "Adjust role, stop participation bounds, or join/leave timestamps."
-            : "Update your display name or UPI ID."
+            : "Update display name or UPI ID."
         }
       >
         <form onSubmit={handleSaveMember} className="space-y-4">
@@ -750,7 +752,14 @@ export function OverviewTab({
             />
           </div>
 
-          {perms.canManageMembers && editingMember && (
+          {perms.canManageMembers && trip.status !== "ACTIVE" && editingMember && (
+            <div className="rounded-xl border border-amber-500/20 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+              Trip is closed. Reopen the trip to edit member roles, status, or
+              stop participation bounds; display name and UPI ID remain editable.
+            </div>
+          )}
+
+          {perms.canManageMembers && trip.status === "ACTIVE" && editingMember && (
             <>
               <div className="grid grid-cols-2 gap-3">
                 <div>

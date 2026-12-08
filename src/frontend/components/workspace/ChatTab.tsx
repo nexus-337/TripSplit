@@ -35,10 +35,20 @@ export function ChatTab({
 
     setSending(true);
     try {
-      const next = await apiClient.sendMessage(trip.id, trimmed);
+      const res = await apiClient.sendMessage(trip.id, trimmed);
       setBody("");
-      broadcastTripUpdate(trip.id, next.trip.eventVersion);
-      onWorkspaceUpdated(next);
+      broadcastTripUpdate(trip.id, res.eventVersion);
+      const nextMessages = workspace.messages.some((m) => m.id === res.message.id)
+        ? workspace.messages
+        : [...workspace.messages, res.message];
+      onWorkspaceUpdated({
+        ...workspace,
+        trip: {
+          ...workspace.trip,
+          eventVersion: Math.max(workspace.trip.eventVersion, res.eventVersion),
+        },
+        messages: nextMessages,
+      });
     } catch (err) {
       onNotify(
         err instanceof Error ? err.message : "Could not send message",

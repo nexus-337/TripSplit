@@ -20,6 +20,7 @@ import type {
   AnalyticsDTO,
   PlaceSuggestionDTO,
   RecoverSessionResponseDTO,
+  SendMessageResponseDTO,
   SessionInfoDTO,
   StopGuideDTO,
   SyncStatusDTO,
@@ -222,7 +223,7 @@ export const apiClient = {
     });
   },
 
-  sendMessage(tripId: string, body: string): Promise<TripWorkspaceDTO> {
+  sendMessage(tripId: string, body: string): Promise<SendMessageResponseDTO> {
     return requestJson(`/api/trips/${tripId}/messages`, {
       method: "POST",
       body: JSON.stringify({ body }),

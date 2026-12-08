@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  bigint,
   boolean,
   doublePrecision,
   foreignKey,
@@ -21,9 +22,17 @@ import { PRESET_POLICIES } from "@/domain/permissions";
 
 export const userAccounts = pgTable("user_accounts", {
   id: text("id").primaryKey(),
-  secretCode: text("secret_code").notNull().unique(),
+  secretCodeHash: text("secret_code_hash").notNull().unique(),
+  secretCodeEncrypted: text("secret_code_encrypted").notNull(),
+  tokenVersion: integer("token_version").notNull().default(1),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const rateLimits = pgTable("rate_limits", {
+  key: text("key").primaryKey(),
+  count: integer("count").notNull(),
+  resetAt: timestamp("reset_at", { withTimezone: true }).notNull(),
 });
 
 export const trips = pgTable("trips", {
@@ -41,7 +50,7 @@ export const trips = pgTable("trips", {
     .$type<TripPermissionsPolicy>()
     .notNull()
     .default(PRESET_POLICIES.BALANCED),
-  budgetMinor: integer("budget_minor"),
+  budgetMinor: bigint("budget_minor", { mode: "number" }),
   inviteCode: text("invite_code").notNull().unique(),
   status: text("status").notNull().default("ACTIVE"),
   closedAt: timestamp("closed_at", { withTimezone: true }),
@@ -187,8 +196,8 @@ export const expenses = pgTable(
       .references(() => trips.id, { onDelete: "cascade" }),
     title: text("title").notNull(),
     category: text("category").notNull(),
-    amountMinor: integer("amount_minor").notNull(),
-    originalAmountMinor: integer("original_amount_minor").notNull(),
+    amountMinor: bigint("amount_minor", { mode: "number" }).notNull(),
+    originalAmountMinor: bigint("original_amount_minor", { mode: "number" }).notNull(),
     originalCurrency: text("original_currency").notNull().default("INR"),
     fxRateMicros: integer("fx_rate_micros").notNull().default(1_000_000),
     incurredAt: timestamp("incurred_at", { withTimezone: true }).notNull(),
@@ -221,7 +230,7 @@ export const expenseSplits = pgTable(
     memberId: uuid("member_id")
       .notNull()
       .references(() => tripMembers.id),
-    shareAmountMinor: integer("share_amount_minor").notNull(),
+    shareAmountMinor: bigint("share_amount_minor", { mode: "number" }).notNull(),
     rawWeightOrBps: integer("raw_weight_or_bps"),
     isAdminOverride: boolean("is_admin_override").notNull().default(false),
   },
@@ -238,7 +247,7 @@ export const categoryBudgets = pgTable(
       .notNull()
       .references(() => trips.id, { onDelete: "cascade" }),
     category: text("category").notNull(),
-    limitMinor: integer("limit_minor").notNull(),
+    limitMinor: bigint("limit_minor", { mode: "number" }).notNull(),
   },
   (table) => [
     uniqueIndex("category_budgets_trip_cat_uidx").on(table.tripId, table.category),
@@ -258,7 +267,7 @@ export const settlementPayments = pgTable(
     toMemberId: uuid("to_member_id")
       .notNull()
       .references(() => tripMembers.id),
-    amountMinor: integer("amount_minor").notNull(),
+    amountMinor: bigint("amount_minor", { mode: "number" }).notNull(),
     paidAt: timestamp("paid_at", { withTimezone: true }).defaultNow().notNull(),
     recordedByMemberId: uuid("recorded_by_member_id")
       .notNull()

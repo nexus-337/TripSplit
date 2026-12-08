@@ -418,3 +418,8 @@ export interface RecoverSessionResponseDTO {
   secretCode: string;
   trips: UserTripListItemDTO[];
 }
+
+export interface SendMessageResponseDTO {
+  message: TripMessageDTO;
+  eventVersion: number;
+}

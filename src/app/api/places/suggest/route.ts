@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { enforceDistributedRateLimit, getClientIp } from "@/server/http/rateLimit";
 import { handleApiError } from "@/server/http/routeHandler";
 import { suggestPlaces } from "@/server/services/geocodeService";
 
@@ -23,6 +24,13 @@ export async function GET(request: Request) {
         },
       );
     }
+
+    await enforceDistributedRateLimit({
+      key: `places-suggest:${getClientIp(request)}`,
+      limit: 60,
+      windowMs: 60_000,
+      message: "Place autocomplete rate limit reached. Please pause briefly.",
+    });
 
     const suggestions = await suggestPlaces(raw);
     return NextResponse.json(

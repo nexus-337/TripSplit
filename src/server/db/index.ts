@@ -23,7 +23,12 @@ export function getDb(): TripSplitDb {
   }
 
   const db = drizzle({
-    connection: connectionString,
+    connection: {
+      connectionString,
+      max: 10,
+      idleTimeoutMillis: 20_000,
+      connectionTimeoutMillis: 10_000,
+    },
     schema,
   });
 

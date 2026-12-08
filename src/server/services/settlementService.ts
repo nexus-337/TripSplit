@@ -8,6 +8,7 @@ import { AppError } from "./errors";
 import {
   type AuthContext,
   bumpTripVersions,
+  loadTripFinancialSnapshot,
   loadTripWorkspaceDTO,
   recordActivity,
   requireTripAndMember,
@@ -17,14 +18,14 @@ export async function getTripAnalytics(
   tripId: string,
   auth: AuthContext,
 ): Promise<AnalyticsDTO> {
-  const workspace = await loadTripWorkspaceDTO(tripId, auth);
+  const snapshot = await loadTripFinancialSnapshot(tripId, auth);
   return computeTripAnalytics({
-    trip: workspace.trip,
-    members: workspace.members,
-    stops: workspace.stops,
-    expenses: workspace.expenses,
-    settlementPayments: workspace.settlementPayments,
-    categoryBudgets: workspace.categoryBudgets,
+    trip: snapshot.trip,
+    members: snapshot.members,
+    stops: snapshot.stops,
+    expenses: snapshot.expenses,
+    settlementPayments: snapshot.settlementPayments,
+    categoryBudgets: snapshot.categoryBudgets,
   });
 }
 
@@ -68,6 +69,18 @@ export async function recordSettlementPayment(
         )
         .limit(1);
       if (existing) {
+        const samePayload =
+          existing.fromMemberId === input.fromMemberId &&
+          existing.toMemberId === input.toMemberId &&
+          existing.amountMinor === input.amountMinor &&
+          (existing.note ?? null) === (input.note ?? null);
+        if (!samePayload) {
+          throw new AppError(
+            409,
+            "IDEMPOTENCY_CONFLICT",
+            "This settlement idempotency key was already used with different details.",
+          );
+        }
         return;
       }
     }
@@ -240,9 +253,9 @@ export async function buildExpensesCsv(
   tripId: string,
   auth: AuthContext,
 ): Promise<{ filename: string; csv: string }> {
-  const workspace = await loadTripWorkspaceDTO(tripId, auth);
-  const memberName = new Map(workspace.members.map((m) => [m.id, m.displayName]));
-  const stopName = new Map(workspace.stops.map((s) => [s.id, s.name]));
+  const snapshot = await loadTripFinancialSnapshot(tripId, auth);
+  const memberName = new Map(snapshot.members.map((m) => [m.id, m.displayName]));
+  const stopName = new Map(snapshot.stops.map((s) => [s.id, s.name]));
 
   const headers = [
     "Date",
@@ -250,7 +263,7 @@ export async function buildExpensesCsv(
     "Category",
     "Stop",
     "Paid By",
-    `Amount (${workspace.trip.baseCurrency})`,
+    `Amount (${snapshot.trip.baseCurrency})`,
     "Original Amount",
     "Original Currency",
     "Split Type",
@@ -259,11 +272,11 @@ export async function buildExpensesCsv(
     "Notes",
   ];
 
-  const rows = workspace.expenses.map((exp) => {
+  const rows = snapshot.expenses.map((exp) => {
     const splitSummary = exp.splits
       .map(
         (s) =>
-          `${memberName.get(s.memberId) ?? "Member"}: ${minorToMajorString(s.shareAmountMinor, workspace.trip.baseCurrency)}`,
+          `${memberName.get(s.memberId) ?? "Member"}: ${minorToMajorString(s.shareAmountMinor, snapshot.trip.baseCurrency)}`,
       )
       .join(" | ");
 
@@ -273,7 +286,7 @@ export async function buildExpensesCsv(
       exp.category,
       exp.stopId ? (stopName.get(exp.stopId) ?? "") : "",
       memberName.get(exp.paidByMemberId) ?? "Unknown",
-      minorToMajorString(exp.amountMinor, workspace.trip.baseCurrency),
+      minorToMajorString(exp.amountMinor, snapshot.trip.baseCurrency),
       minorToMajorString(exp.originalAmountMinor, exp.originalCurrency),
       exp.originalCurrency,
       exp.splitType,
@@ -285,7 +298,7 @@ export async function buildExpensesCsv(
       .join(",");
   });
 
-  const slug = workspace.trip.name
+  const slug = snapshot.trip.name
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/(^-|-$)/g, "");

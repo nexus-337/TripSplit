@@ -276,6 +276,115 @@ export async function loadTripWorkspaceDTO(
   }
   const db = getDb();
 
+  const [financialSnapshot, recentActivityRows, financialActivityRows, messageRows] =
+    await Promise.all([
+      db.transaction(
+        async (tx) => {
+          const { trip, member: currentMemberRow } = await requireTripAndMember(
+            tx,
+            tripId,
+            auth,
+          );
+
+          const [
+            memberRows,
+            stopRows,
+            legRows,
+            variantRows,
+            variantMemberRows,
+            expenseRows,
+            splitRows,
+            settlementRows,
+            budgetRows,
+          ] = await Promise.all([
+            tx
+              .select()
+              .from(schema.tripMembers)
+              .where(eq(schema.tripMembers.tripId, tripId))
+              .orderBy(desc(schema.tripMembers.isCreator), asc(schema.tripMembers.joinedAt)),
+            tx
+              .select()
+              .from(schema.routeStops)
+              .where(eq(schema.routeStops.tripId, tripId))
+              .orderBy(asc(schema.routeStops.orderIndex)),
+            tx.select().from(schema.routeLegs).where(eq(schema.routeLegs.tripId, tripId)),
+            tx
+              .select()
+              .from(schema.routeLegVariants)
+              .where(eq(schema.routeLegVariants.tripId, tripId)),
+            tx
+              .select({ vm: schema.routeLegVariantMembers })
+              .from(schema.routeLegVariantMembers)
+              .innerJoin(
+                schema.routeLegVariants,
+                eq(schema.routeLegVariantMembers.variantId, schema.routeLegVariants.id),
+              )
+              .where(eq(schema.routeLegVariants.tripId, tripId)),
+            tx
+              .select()
+              .from(schema.expenses)
+              .where(eq(schema.expenses.tripId, tripId))
+              .orderBy(desc(schema.expenses.incurredAt), desc(schema.expenses.createdAt)),
+            tx
+              .select({ split: schema.expenseSplits })
+              .from(schema.expenseSplits)
+              .innerJoin(
+                schema.expenses,
+                eq(schema.expenseSplits.expenseId, schema.expenses.id),
+              )
+              .where(eq(schema.expenses.tripId, tripId)),
+            tx
+              .select()
+              .from(schema.settlementPayments)
+              .where(eq(schema.settlementPayments.tripId, tripId))
+              .orderBy(desc(schema.settlementPayments.paidAt)),
+            tx
+              .select()
+              .from(schema.categoryBudgets)
+              .where(eq(schema.categoryBudgets.tripId, tripId)),
+          ]);
+
+          return {
+            trip,
+            currentMemberRow,
+            memberRows,
+            stopRows,
+            legRows,
+            variantRows,
+            variantMemberRows,
+            expenseRows,
+            splitRows,
+            settlementRows,
+            budgetRows,
+          };
+        },
+        { isolationLevel: "repeatable read", accessMode: "read only" },
+      ),
+      db
+        .select()
+        .from(schema.activityLogs)
+        .where(eq(schema.activityLogs.tripId, tripId))
+        .orderBy(desc(schema.activityLogs.createdAt))
+        .limit(100),
+      db
+        .select()
+        .from(schema.activityLogs)
+        .where(
+          and(
+            eq(schema.activityLogs.tripId, tripId),
+            isNotNull(schema.activityLogs.metadata),
+          ),
+        )
+        .orderBy(desc(schema.activityLogs.createdAt))
+        .limit(2000),
+      db
+        .select()
+        .from(schema.tripMessages)
+        .where(eq(schema.tripMessages.tripId, tripId))
+        .orderBy(desc(schema.tripMessages.createdAt))
+        .limit(300),
+    ]);
+
   const {
     trip,
     currentMemberRow,
@@ -288,120 +397,7 @@ export async function loadTripWorkspaceDTO(
     splitRows,
     settlementRows,
     budgetRows,
-    recentActivityRows,
-    financialActivityRows,
-    messageRows,
-  } = await db.transaction(
-    async (tx) => {
-      const { trip, member: currentMemberRow } = await requireTripAndMember(
-        tx,
-        tripId,
-        auth,
-      );
-
-      const [
-        memberRows,
-        stopRows,
-        legRows,
-        variantRows,
-        variantMemberRows,
-        expenseRows,
-        splitRows,
-        settlementRows,
-        budgetRows,
-        recentActivityRows,
-        financialActivityRows,
-        messageRows,
-      ] = await Promise.all([
-        tx
-          .select()
-          .from(schema.tripMembers)
-          .where(eq(schema.tripMembers.tripId, tripId))
-          .orderBy(desc(schema.tripMembers.isCreator), asc(schema.tripMembers.joinedAt)),
-        tx
-          .select()
-          .from(schema.routeStops)
-          .where(eq(schema.routeStops.tripId, tripId))
-          .orderBy(asc(schema.routeStops.orderIndex)),
-        tx.select().from(schema.routeLegs).where(eq(schema.routeLegs.tripId, tripId)),
-        tx
-          .select()
-          .from(schema.routeLegVariants)
-          .where(eq(schema.routeLegVariants.tripId, tripId)),
-        tx
-          .select({ vm: schema.routeLegVariantMembers })
-          .from(schema.routeLegVariantMembers)
-          .innerJoin(
-            schema.routeLegVariants,
-            eq(schema.routeLegVariantMembers.variantId, schema.routeLegVariants.id),
-          )
-          .where(eq(schema.routeLegVariants.tripId, tripId)),
-        tx
-          .select()
-          .from(schema.expenses)
-          .where(eq(schema.expenses.tripId, tripId))
-          .orderBy(desc(schema.expenses.incurredAt), desc(schema.expenses.createdAt)),
-        tx
-          .select({ split: schema.expenseSplits })
-          .from(schema.expenseSplits)
-          .innerJoin(
-            schema.expenses,
-            eq(schema.expenseSplits.expenseId, schema.expenses.id),
-          )
-          .where(eq(schema.expenses.tripId, tripId)),
-        tx
-          .select()
-          .from(schema.settlementPayments)
-          .where(eq(schema.settlementPayments.tripId, tripId))
-          .orderBy(desc(schema.settlementPayments.paidAt)),
-        tx
-          .select()
-          .from(schema.categoryBudgets)
-          .where(eq(schema.categoryBudgets.tripId, tripId)),
-        tx
-          .select()
-          .from(schema.activityLogs)
-          .where(eq(schema.activityLogs.tripId, tripId))
-          .orderBy(desc(schema.activityLogs.createdAt))
-          .limit(100),
-        tx
-          .select()
-          .from(schema.activityLogs)
-          .where(
-            and(
-              eq(schema.activityLogs.tripId, tripId),
-              isNotNull(schema.activityLogs.metadata),
-            ),
-          )
-          .orderBy(desc(schema.activityLogs.createdAt))
-          .limit(2000),
-        tx
-          .select()
-          .from(schema.tripMessages)
-          .where(eq(schema.tripMessages.tripId, tripId))
-          .orderBy(desc(schema.tripMessages.createdAt))
-          .limit(300),
-      ]);
-
-      return {
-        trip,
-        currentMemberRow,
-        memberRows,
-        stopRows,
-        legRows,
-        variantRows,
-        variantMemberRows,
-        expenseRows,
-        splitRows,
-        settlementRows,
-        budgetRows,
-        recentActivityRows,
-        financialActivityRows,
-        messageRows,
-      };
-    },
-    { isolationLevel: "repeatable read", accessMode: "read only" },
-  );
+  } = financialSnapshot;
 
   // Merge recent feed logs + full financial history logs without duplicates
   const activityById = new Map<string, typeof schema.activityLogs.$inferSelect>();
@@ -617,4 +613,226 @@ export async function loadTripWorkspaceDTO(
     activityLogs,
     messages,
   };
+}
+
+export async function loadTripFinancialSnapshot(
+  tripId: string,
+  auth: AuthContext,
+) {
+  if (!isValidUuid(tripId)) {
+    throw new AppError(400, "INVALID_ID", "Invalid trip ID format");
+  }
+  const db = getDb();
+
+  const { trip, memberRows, stopRows, expenseRows, splitRows, settlementRows, budgetRows } =
+    await db.transaction(
+      async (tx) => {
+        const { trip } = await requireTripAndMember(tx, tripId, auth);
+        const [
+          memberRows,
+          stopRows,
+          expenseRows,
+          splitRows,
+          settlementRows,
+          budgetRows,
+        ] = await Promise.all([
+          tx
+            .select()
+            .from(schema.tripMembers)
+            .where(eq(schema.tripMembers.tripId, tripId))
+            .orderBy(desc(schema.tripMembers.isCreator), asc(schema.tripMembers.joinedAt)),
+          tx
+            .select()
+            .from(schema.routeStops)
+            .where(eq(schema.routeStops.tripId, tripId))
+            .orderBy(asc(schema.routeStops.orderIndex)),
+          tx
+            .select()
+            .from(schema.expenses)
+            .where(eq(schema.expenses.tripId, tripId))
+            .orderBy(desc(schema.expenses.incurredAt), desc(schema.expenses.createdAt)),
+          tx
+            .select({ split: schema.expenseSplits })
+            .from(schema.expenseSplits)
+            .innerJoin(
+              schema.expenses,
+              eq(schema.expenseSplits.expenseId, schema.expenses.id),
+            )
+            .where(eq(schema.expenses.tripId, tripId)),
+          tx
+            .select()
+            .from(schema.settlementPayments)
+            .where(eq(schema.settlementPayments.tripId, tripId))
+            .orderBy(desc(schema.settlementPayments.paidAt)),
+          tx
+            .select()
+            .from(schema.categoryBudgets)
+            .where(eq(schema.categoryBudgets.tripId, tripId)),
+        ]);
+
+        return {
+          trip,
+          memberRows,
+          stopRows,
+          expenseRows,
+          splitRows,
+          settlementRows,
+          budgetRows,
+        };
+      },
+      { isolationLevel: "repeatable read", accessMode: "read only" },
+    );
+
+  const members: TripMemberDTO[] = memberRows.map(mapMemberRow);
+  const splitsByExpense = new Map<string, ExpenseDTO["splits"]>();
+  for (const { split } of splitRows) {
+    const arr = splitsByExpense.get(split.expenseId) ?? [];
+    arr.push({
+      id: split.id,
+      expenseId: split.expenseId,
+      memberId: split.memberId,
+      shareAmountMinor: split.shareAmountMinor,
+      rawWeightOrBps: split.rawWeightOrBps,
+      isAdminOverride: split.isAdminOverride,
+    });
+    splitsByExpense.set(split.expenseId, arr);
+  }
+
+  const stopSpendMap = new Map<string, number>();
+  const expenses: ExpenseDTO[] = expenseRows.map((exp) => {
+    if (exp.stopId) {
+      stopSpendMap.set(exp.stopId, (stopSpendMap.get(exp.stopId) ?? 0) + exp.amountMinor);
+    }
+    return {
+      id: exp.id,
+      tripId: exp.tripId,
+      title: exp.title,
+      category: exp.category as ExpenseCategory,
+      amountMinor: exp.amountMinor,
+      originalAmountMinor: exp.originalAmountMinor,
+      originalCurrency: exp.originalCurrency as SupportedCurrency,
+      fxRateMicros: exp.fxRateMicros,
+      incurredAt: exp.incurredAt.toISOString(),
+      incurredPrecision: exp.incurredPrecision as IncurredPrecision,
+      isAdvanceFixed: exp.isAdvanceFixed,
+      paidByMemberId: exp.paidByMemberId,
+      splitType: exp.splitType as SplitType,
+      stopId: exp.stopId,
+      notes: exp.notes,
+      version: exp.version,
+      createdByMemberId: exp.createdByMemberId,
+      createdAt: exp.createdAt.toISOString(),
+      splits: splitsByExpense.get(exp.id) ?? [],
+    };
+  });
+
+  const stops: RouteStopDTO[] = stopRows.map((s) => ({
+    id: s.id,
+    tripId: s.tripId,
+    name: s.name,
+    stopRole: s.stopRole as StopRole,
+    legPhase: s.legPhase as LegPhase,
+    orderIndex: s.orderIndex,
+    arrivalAt: s.arrivalAt ? s.arrivalAt.toISOString() : null,
+    departureAt: s.departureAt ? s.departureAt.toISOString() : null,
+    durationMinutes: s.durationMinutes,
+    notes: s.notes,
+    lat: s.lat,
+    lng: s.lng,
+    version: s.version,
+    stopSpendMinor: stopSpendMap.get(s.id) ?? 0,
+  }));
+
+  const settlementPayments: SettlementPaymentDTO[] = settlementRows.map((p) => ({
+    id: p.id,
+    tripId: p.tripId,
+    fromMemberId: p.fromMemberId,
+    toMemberId: p.toMemberId,
+    amountMinor: p.amountMinor,
+    paidAt: p.paidAt.toISOString(),
+    recordedByMemberId: p.recordedByMemberId,
+    note: p.note,
+    voidedAt: p.voidedAt ? p.voidedAt.toISOString() : null,
+  }));
+
+  const categoryBudgets: CategoryBudgetDTO[] = budgetRows.map((b) => ({
+    id: b.id,
+    tripId: b.tripId,
+    category: b.category as ExpenseCategory,
+    limitMinor: b.limitMinor,
+  }));
+
+  const preset = trip.permissionPreset as PermissionPreset;
+  const tripSummary: TripSummaryDTO = {
+    id: trip.id,
+    name: trip.name,
+    origin: trip.origin,
+    destination: trip.destination,
+    startDate: trip.startDate,
+    endDate: trip.endDate,
+    baseCurrency: trip.baseCurrency as SupportedCurrency,
+    timezone: trip.timezone,
+    tripType: trip.tripType as TripType,
+    permissionPreset: preset,
+    permissionsPolicy: resolvePermissionsPolicy(
+      preset,
+      trip.permissionsPolicy as TripPermissionsPolicy,
+    ),
+    budgetMinor: trip.budgetMinor,
+    inviteCode: trip.inviteCode,
+    status: trip.status as TripStatus,
+    closedAt: trip.closedAt ? trip.closedAt.toISOString() : null,
+    routeVersion: trip.routeVersion,
+    eventVersion: trip.eventVersion,
+    isDemo: trip.isDemo,
+    hasExpenses: expenses.length > 0,
+    createdAt: trip.createdAt.toISOString(),
+  };
+
+  return {
+    trip: tripSummary,
+    members,
+    stops,
+    expenses,
+    settlementPayments,
+    categoryBudgets,
+  };
+}
+
+export async function loadTripMessagesSnapshot(
+  tripId: string,
+  auth: AuthContext,
+): Promise<TripMessageDTO[]> {
+  if (!isValidUuid(tripId)) {
+    throw new AppError(400, "INVALID_ID", "Invalid trip ID format");
+  }
+  const db = getDb();
+  await requireTripAndMember(db, tripId, auth);
+
+  const [memberRows, messageRows] = await Promise.all([
+    db.select().from(schema.tripMembers).where(eq(schema.tripMembers.tripId, tripId)),
+    db
+      .select()
+      .from(schema.tripMessages)
+      .where(eq(schema.tripMessages.tripId, tripId))
+      .orderBy(desc(schema.tripMessages.createdAt))
+      .limit(300),
+  ]);
+
+  const memberById = new Map(memberRows.map((m) => [m.id, mapMemberRow(m)]));
+  return [...messageRows].reverse().map((msg) => {
+    const sender = memberById.get(msg.senderMemberId);
+    return {
+      id: msg.id,
+      tripId: msg.tripId,
+      senderMemberId: msg.senderMemberId,
+      senderName: sender?.displayName ?? "Member",
+      senderAvatarColor: sender?.avatarColor ?? "#06B6D4",
+      senderRole: sender?.role ?? "MEMBER",
+      senderIsCreator: sender?.isCreator ?? false,
+      senderStatus: sender?.status ?? "ACTIVE",
+      body: msg.body,
+      createdAt: msg.createdAt.toISOString(),
+    };
+  });
 }

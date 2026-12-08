@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, notInArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, notInArray, or, sql } from "drizzle-orm";
 import {
   isValidUuid,
   type ConvertTripTypeInput,
@@ -25,8 +25,11 @@ import {
   type RouteLegPlan,
 } from "@/domain/route";
 import { getDb, schema } from "@/server/db";
-import { enforceRateLimit } from "@/server/http/rateLimit";
-import { generateStopGuideWithFallback } from "./aiService";
+import { enforceDistributedRateLimit } from "@/server/http/rateLimit";
+import {
+  geminiGuidePayloadSchema,
+  generateStopGuideWithFallback,
+} from "./aiService";
 import { AppError } from "./errors";
 import { geocodeStopName } from "./geocodeService";
 import {
@@ -49,10 +52,10 @@ async function applyStopOrderBulkTwoPhase(
 ) {
   if (orderedStops.length === 0) return;
 
-  // Phase 1: Single query moves all trip stops to negative indices
+  // Phase 1: Single query keeps all temporary order indices strictly negative & collision-free
   await tx
     .update(schema.routeStops)
-    .set({ orderIndex: sql`-(${schema.routeStops.orderIndex} + 1000)` })
+    .set({ orderIndex: sql`-(ABS(${schema.routeStops.orderIndex}) + 10000)` })
     .where(eq(schema.routeStops.tripId, tripId));
 
   // Phase 2: Single parameterized CASE UPDATE assigns final orderIndex, stopRole, legPhase
@@ -137,6 +140,45 @@ async function syncRouteLegsDiff(
   }
 
   return { droppedVariantsOnDeletedLegs };
+}
+
+async function assertNoMembersBoundToStops(
+  tx: DbOrTx,
+  tripId: string,
+  stopIdsToRemove: string[],
+  stopNameById: Map<string, string>,
+) {
+  if (stopIdsToRemove.length === 0) return;
+
+  const affected = await tx
+    .select({
+      displayName: schema.tripMembers.displayName,
+      entryStopId: schema.tripMembers.entryStopId,
+      exitStopId: schema.tripMembers.exitStopId,
+    })
+    .from(schema.tripMembers)
+    .where(
+      and(
+        eq(schema.tripMembers.tripId, tripId),
+        or(
+          inArray(schema.tripMembers.entryStopId, stopIdsToRemove),
+          inArray(schema.tripMembers.exitStopId, stopIdsToRemove),
+        ),
+      ),
+    );
+
+  if (affected.length > 0) {
+    const first = affected[0];
+    const boundStopId = stopIdsToRemove.find(
+      (id) => id === first.entryStopId || id === first.exitStopId,
+    );
+    const stopLabel = (boundStopId && stopNameById.get(boundStopId)) || "this stop";
+    throw new AppError(
+      400,
+      "STOP_IN_USE_BY_MEMBER",
+      `Cannot remove "${stopLabel}" because ${first.displayName} uses it as an entry or exit stop bound. Update their stop bounds first.`,
+    );
+  }
 }
 
 async function assertMembersEntryExitOrderValid(
@@ -590,7 +632,13 @@ export async function deleteStop(
       );
     }
 
-    // Delete stop (expenses.stopId sets NULL; entryStopId/exitStopId set NULL)
+    await assertNoMembersBoundToStops(
+      tx,
+      tripId,
+      [stopId],
+      new Map([[stopId, target.name]]),
+    );
+
     await tx.delete(schema.routeStops).where(eq(schema.routeStops.id, stopId));
 
     const remainingLegs = existingLegs.filter(
@@ -758,6 +806,12 @@ export async function convertTripType(
         );
       }
       if (returnStops.length > 0) {
+        await assertNoMembersBoundToStops(
+          tx,
+          tripId,
+          returnStops.map((s) => s.id),
+          new Map(returnStops.map((s) => [s.id, s.name])),
+        );
         await tx
           .delete(schema.routeStops)
           .where(inArray(schema.routeStops.id, returnStops.map((s) => s.id)));
@@ -856,7 +910,7 @@ export async function convertTripType(
       (s) => s.id !== existingReturnHome?.id,
     );
 
-    if (returnStops.length > 0 && !permissions.canDeleteStop) {
+    if (nonHomeReturnStops.length > 0 && !permissions.canDeleteStop) {
       throw new AppError(
         403,
         "FORBIDDEN",
@@ -865,6 +919,12 @@ export async function convertTripType(
     }
 
     if (nonHomeReturnStops.length > 0) {
+      await assertNoMembersBoundToStops(
+        tx,
+        tripId,
+        nonHomeReturnStops.map((s) => s.id),
+        new Map(nonHomeReturnStops.map((s) => [s.id, s.name])),
+      );
       await tx
         .delete(schema.routeStops)
         .where(
@@ -1240,7 +1300,7 @@ export async function deleteLegVariant(
       );
     }
 
-    await tx
+    const deleted = await tx
       .delete(schema.routeLegVariants)
       .where(
         and(
@@ -1248,7 +1308,16 @@ export async function deleteLegVariant(
           eq(schema.routeLegVariants.legId, legId),
           eq(schema.routeLegVariants.tripId, tripId),
         ),
+      )
+      .returning({ id: schema.routeLegVariants.id });
+
+    if (deleted.length === 0) {
+      throw new AppError(
+        404,
+        "VARIANT_NOT_FOUND",
+        "Parallel travel option was not found or already removed.",
       );
+    }
 
     await bumpTripVersions(tx, tripId, { bumpRoute: true });
     await recordActivity(tx, {
@@ -1312,21 +1381,42 @@ export async function getOrGenerateStopGuide(
     .where(eq(schema.stopGuidesCache.stopKey, cacheKey))
     .limit(1);
 
-  if (cached && cached.source === "gemini") {
-    const parsed = JSON.parse(cached.payloadJson) as Omit<StopGuideDTO, "stopId">;
-    return {
-      ...parsed,
-      stopId: stop.id,
-    };
+  const CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+  if (
+    cached &&
+    cached.source === "gemini" &&
+    Date.now() - cached.updatedAt.getTime() < CACHE_TTL_MS
+  ) {
+    try {
+      const parsedRaw = JSON.parse(cached.payloadJson) as Record<string, unknown>;
+      const validated = geminiGuidePayloadSchema.safeParse(parsedRaw);
+      if (validated.success) {
+        return {
+          stopId: stop.id,
+          stopName: stop.name,
+          travelSummary: validated.data.travelSummary,
+          placesToVisit: validated.data.placesToVisit,
+          localFoods: validated.data.localFoods,
+          practicalTips: validated.data.practicalTips,
+          source: "gemini",
+          generatedAt:
+            typeof parsedRaw.generatedAt === "string"
+              ? parsedRaw.generatedAt
+              : cached.updatedAt.toISOString(),
+        };
+      }
+    } catch {
+      // Fall through and regenerate if cached JSON is malformed
+    }
   }
 
-  enforceRateLimit({
+  await enforceDistributedRateLimit({
     key: `stop-guide-ip:${clientIp}`,
     limit: 12,
     windowMs: 60_000,
     message: "Too many AI stop guide requests. Please wait a moment and try again.",
   });
-  enforceRateLimit({
+  await enforceDistributedRateLimit({
     key: `stop-guide-trip:${tripId}`,
     limit: 20,
     windowMs: 10 * 60_000,

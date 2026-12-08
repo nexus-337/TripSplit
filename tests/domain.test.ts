@@ -909,4 +909,158 @@ describe("route planning domain", () => {
     });
     expect(nearest).toBeNull();
   });
+
+  it("inserts before DESTINATION on ONE_WAY when insertAfterStopId is omitted and detects stops without departureAt", () => {
+    const inserted = planStopInsertion({
+      tripType: "ONE_WAY",
+      existingStops: [
+        { id: "delhi", legPhase: "OUTBOUND", stopRole: "ORIGIN" },
+        { id: "udaipur", legPhase: "OUTBOUND", stopRole: "DESTINATION" },
+      ],
+      existingLegs: [
+        {
+          fromStopId: "delhi",
+          toStopId: "udaipur",
+          legPhase: "OUTBOUND",
+          travelMode: "TRAIN",
+          estimatedMinutes: null,
+          notes: null,
+        },
+      ],
+      newStopId: "jaipur",
+      incomingTravelMode: "TRAIN",
+      outgoingTravelMode: "CAR",
+    });
+    expect(inserted.orderedStops.map((s) => `${s.id}:${s.stopRole}`)).toEqual([
+      "delhi:ORIGIN",
+      "jaipur:INTERMEDIATE",
+      "udaipur:DESTINATION",
+    ]);
+
+    const atOrigin = computeCurrentTripStage({
+      trip: {
+        status: "ACTIVE",
+        startDate: "2026-12-01",
+        endDate: "2026-12-06",
+        timezone: "Asia/Kolkata",
+      },
+      stops: [
+        {
+          id: "s1",
+          tripId: "t1",
+          name: "Delhi",
+          stopRole: "ORIGIN",
+          legPhase: "OUTBOUND",
+          orderIndex: 0,
+          arrivalAt: null,
+          departureAt: "2026-12-01T10:00:00+05:30",
+          durationMinutes: null,
+          notes: null,
+          lat: null,
+          lng: null,
+          version: 1,
+          stopSpendMinor: 0,
+        },
+        {
+          id: "s2",
+          tripId: "t1",
+          name: "Jaipur",
+          stopRole: "INTERMEDIATE",
+          legPhase: "OUTBOUND",
+          orderIndex: 1,
+          arrivalAt: "2026-12-01T14:00:00+05:30",
+          departureAt: null,
+          durationMinutes: null,
+          notes: null,
+          lat: null,
+          lng: null,
+          version: 1,
+          stopSpendMinor: 0,
+        },
+        {
+          id: "s3",
+          tripId: "t1",
+          name: "Udaipur",
+          stopRole: "DESTINATION",
+          legPhase: "OUTBOUND",
+          orderIndex: 2,
+          arrivalAt: "2026-12-03T12:00:00+05:30",
+          departureAt: null,
+          durationMinutes: null,
+          notes: null,
+          lat: null,
+          lng: null,
+          version: 1,
+          stopSpendMinor: 0,
+        },
+      ],
+      legs: [],
+      now: new Date("2026-12-01T08:00:00+05:30"),
+    });
+    expect(atOrigin.statusLabel).toBe("At Stop");
+    expect(atOrigin.headline).toContain("Delhi");
+
+    const atMidWithoutDep = computeCurrentTripStage({
+      trip: {
+        status: "ACTIVE",
+        startDate: "2026-12-01",
+        endDate: "2026-12-06",
+        timezone: "Asia/Kolkata",
+      },
+      stops: [
+        {
+          id: "s1",
+          tripId: "t1",
+          name: "Delhi",
+          stopRole: "ORIGIN",
+          legPhase: "OUTBOUND",
+          orderIndex: 0,
+          arrivalAt: null,
+          departureAt: "2026-12-01T10:00:00+05:30",
+          durationMinutes: null,
+          notes: null,
+          lat: null,
+          lng: null,
+          version: 1,
+          stopSpendMinor: 0,
+        },
+        {
+          id: "s2",
+          tripId: "t1",
+          name: "Jaipur",
+          stopRole: "INTERMEDIATE",
+          legPhase: "OUTBOUND",
+          orderIndex: 1,
+          arrivalAt: "2026-12-01T14:00:00+05:30",
+          departureAt: null,
+          durationMinutes: null,
+          notes: null,
+          lat: null,
+          lng: null,
+          version: 1,
+          stopSpendMinor: 0,
+        },
+        {
+          id: "s3",
+          tripId: "t1",
+          name: "Udaipur",
+          stopRole: "DESTINATION",
+          legPhase: "OUTBOUND",
+          orderIndex: 2,
+          arrivalAt: "2026-12-03T12:00:00+05:30",
+          departureAt: null,
+          durationMinutes: null,
+          notes: null,
+          lat: null,
+          lng: null,
+          version: 1,
+          stopSpendMinor: 0,
+        },
+      ],
+      legs: [],
+      now: new Date("2026-12-02T12:00:00+05:30"),
+    });
+    expect(atMidWithoutDep.statusLabel).toBe("At Stop");
+    expect(atMidWithoutDep.headline).toContain("Jaipur");
+  });
 });

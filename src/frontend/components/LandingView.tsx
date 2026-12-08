@@ -34,6 +34,7 @@ import {
   type UserTripListItemDTO,
 } from "@/contracts/types";
 import { CURRENCY_META, majorToMinor } from "@/domain/currency";
+import { isValidIanaTimeZone } from "@/domain/eligibility";
 import { PRESET_POLICIES } from "@/domain/permissions";
 import {
   apiClient,
@@ -232,11 +233,15 @@ export function LandingView() {
     setErrorMsg(null);
     setCreateLoading(true);
     try {
-      const budgetMinor = budgetMajor.trim()
+      const rawBudget = budgetMajor.trim()
         ? majorToMinor(budgetMajor.trim(), baseCurrency)
-        : null;
+        : 0;
+      const budgetMinor = rawBudget > 0 ? rawBudget : null;
+      const detectedTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
       const tz =
-        Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Kolkata";
+        detectedTz && isValidIanaTimeZone(detectedTz)
+          ? detectedTz
+          : "Asia/Kolkata";
       const created = await apiClient.createTrip({
         name: tripName,
         origin,

@@ -161,4 +161,39 @@ describe("API request Zod contracts", () => {
     expect(recoverSessionSchema.safeParse({ secretCode: "abc" }).success).toBe(false);
     expect(recoverSessionSchema.safeParse({ secretCode: "TSK-ABCD-EFGH-JKLM" }).success).toBe(true);
   });
+
+  it("enforces UPI VPA format and rejects duplicate categoryBudgets", () => {
+    expect(
+      createTripSchema.safeParse({
+        name: "UPI Check",
+        origin: "Delhi",
+        destination: "Jaipur",
+        startDate: "2026-12-05",
+        endDate: "2026-12-10",
+        creatorName: "Aman",
+        creatorUpiId: "evil@upi&am=50000",
+      }).success,
+    ).toBe(false);
+
+    expect(
+      createTripSchema.safeParse({
+        name: "UPI Check",
+        origin: "Delhi",
+        destination: "Jaipur",
+        startDate: "2026-12-05",
+        endDate: "2026-12-10",
+        creatorName: "Aman",
+        creatorUpiId: "aman.tripsplit@okicici",
+      }).success,
+    ).toBe(true);
+
+    expect(
+      updateTripSchema.safeParse({
+        categoryBudgets: [
+          { category: "FOOD", limitMinor: 5000 },
+          { category: "FOOD", limitMinor: 10000 },
+        ],
+      }).success,
+    ).toBe(false);
+  });
 });

@@ -5,6 +5,7 @@ import { isValidUuid } from "@/contracts/schemas";
 export const SESSION_COOKIE_NAME = "tripsplit_sid";
 export const DEMO_ACTOR_COOKIE_NAME = "tripsplit_demo_actor";
 export const MAX_DEMO_ACTOR_COOKIE_ENTRIES = 12;
+export const DEFAULT_SESSION_TTL_SECONDS = 60 * 60 * 24 * 60;
 
 const SECRET_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
@@ -37,11 +38,53 @@ function getSecret(): string {
   return "dev-only-tripsplit-fallback-secret-change-me";
 }
 
+function getEncryptionKey(): Buffer {
+  return crypto
+    .createHash("sha256")
+    .update(`tripsplit-secret-code-aes256:${getSecret()}`)
+    .digest();
+}
+
 function signValue(value: string): string {
   return crypto
     .createHmac("sha256", getSecret())
     .update(value)
     .digest("hex");
+}
+
+export function hashSecretLoginCode(rawCode: string): string {
+  const normalized = normalizeSecretLoginCode(rawCode);
+  return crypto
+    .createHmac("sha256", getSecret())
+    .update(`secret-code-lookup:${normalized}`)
+    .digest("hex");
+}
+
+export function encryptSecretLoginCode(rawCode: string): string {
+  const normalized = normalizeSecretLoginCode(rawCode);
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", getEncryptionKey(), iv);
+  const encrypted = Buffer.concat([
+    cipher.update(normalized, "utf8"),
+    cipher.final(),
+  ]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString("base64url")}.${tag.toString("base64url")}.${encrypted.toString("base64url")}`;
+}
+
+export function decryptSecretLoginCode(packed: string): string {
+  const parts = packed.split(".");
+  if (parts.length !== 3) {
+    throw new Error("Invalid encrypted secret code format");
+  }
+  const [ivB64, tagB64, dataB64] = parts;
+  const iv = Buffer.from(ivB64, "base64url");
+  const tag = Buffer.from(tagB64, "base64url");
+  const data = Buffer.from(dataB64, "base64url");
+  const decipher = crypto.createDecipheriv("aes-256-gcm", getEncryptionKey(), iv);
+  decipher.setAuthTag(tag);
+  const decrypted = Buffer.concat([decipher.update(data), decipher.final()]);
+  return decrypted.toString("utf8");
 }
 
 export function verifySignedToken(token: string | undefined): string | null {
@@ -62,28 +105,67 @@ export function createSignedToken(payload: string): string {
   return `${payload}.${signValue(payload)}`;
 }
 
-export async function getSessionUserId(): Promise<string | null> {
-  const store = await cookies();
-  const raw = store.get(SESSION_COOKIE_NAME)?.value;
-  return verifySignedToken(raw);
+export interface SessionTokenClaims {
+  userId: string;
+  tokenVersion: number;
+  exp: number;
 }
 
-export async function getOrCreateSessionUserId(): Promise<{
-  sessionUserId: string;
-  cookieToSet: { name: string; value: string } | null;
-}> {
-  const existing = await getSessionUserId();
-  if (existing) {
-    return { sessionUserId: existing, cookieToSet: null };
+export function createSessionToken(
+  userId: string,
+  tokenVersion = 1,
+  ttlSeconds = DEFAULT_SESSION_TTL_SECONDS,
+): string {
+  const exp = Date.now() + ttlSeconds * 1000;
+  const encodedPayload = Buffer.from(
+    JSON.stringify({ uid: userId, ver: tokenVersion, exp }),
+    "utf8",
+  ).toString("base64url");
+  return createSignedToken(encodedPayload);
+}
+
+export function verifySessionToken(
+  token: string | undefined,
+): SessionTokenClaims | null {
+  const rawPayload = verifySignedToken(token);
+  if (!rawPayload) return null;
+
+  try {
+    const parsed = JSON.parse(
+      Buffer.from(rawPayload, "base64url").toString("utf8"),
+    ) as { uid?: unknown; ver?: unknown; exp?: unknown };
+
+    if (
+      typeof parsed.uid !== "string" ||
+      !parsed.uid ||
+      typeof parsed.ver !== "number" ||
+      !Number.isInteger(parsed.ver) ||
+      parsed.ver < 1 ||
+      typeof parsed.exp !== "number" ||
+      parsed.exp <= Date.now()
+    ) {
+      return null;
+    }
+
+    return {
+      userId: parsed.uid,
+      tokenVersion: parsed.ver,
+      exp: parsed.exp,
+    };
+  } catch {
+    return null;
   }
-  const freshId = crypto.randomUUID();
-  return {
-    sessionUserId: freshId,
-    cookieToSet: {
-      name: SESSION_COOKIE_NAME,
-      value: createSignedToken(freshId),
-    },
-  };
+}
+
+export async function getSessionAuth(): Promise<SessionTokenClaims | null> {
+  const store = await cookies();
+  const raw = store.get(SESSION_COOKIE_NAME)?.value;
+  return verifySessionToken(raw);
+}
+
+export async function getSessionUserId(): Promise<string | null> {
+  const auth = await getSessionAuth();
+  return auth?.userId ?? null;
 }
 
 export async function getDemoActorCookieMap(): Promise<Record<string, string>> {
@@ -94,7 +176,9 @@ export async function getDemoActorCookieMap(): Promise<Record<string, string>> {
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       const sanitized: Record<string, string> = {};
-      for (const [tripId, memberId] of Object.entries(parsed as Record<string, unknown>)) {
+      for (const [tripId, memberId] of Object.entries(
+        parsed as Record<string, unknown>,
+      )) {
         if (isValidUuid(tripId) && isValidUuid(memberId)) {
           sanitized[tripId] = memberId;
         }
@@ -124,7 +208,7 @@ export function upsertBoundedDemoActorMap(
   return Object.fromEntries(bounded);
 }
 
-export function buildCookieOptions(maxAgeSeconds = 60 * 60 * 24 * 60) {
+export function buildCookieOptions(maxAgeSeconds = DEFAULT_SESSION_TTL_SECONDS) {
   return {
     httpOnly: true,
     sameSite: "lax" as const,

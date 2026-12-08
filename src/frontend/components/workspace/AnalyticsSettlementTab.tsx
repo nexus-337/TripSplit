@@ -276,7 +276,14 @@ export function AnalyticsSettlementTab({
 
   function buildUpiPayLink(toMemberId: string, upiId: string, amountMinor: number): string {
     const recipientName = memberMap.get(toMemberId)?.displayName ?? "Trip Member";
-    return `upi://pay?pa=${encodeURIComponent(upiId.trim())}&pn=${encodeURIComponent(recipientName)}&am=${minorToMajorString(amountMinor, trip.baseCurrency)}&cu=${trip.baseCurrency}&tn=${encodeURIComponent(`TripSplit: ${trip.name}`)}`;
+    const params = new URLSearchParams({
+      pa: upiId.trim(),
+      pn: recipientName,
+      am: minorToMajorString(amountMinor, trip.baseCurrency),
+      cu: trip.baseCurrency,
+      tn: `TripSplit: ${trip.name}`,
+    });
+    return `upi://pay?${params.toString()}`;
   }
 
   async function handleCopyUpiId(memberId: string, upiId: string) {
@@ -615,9 +622,7 @@ export function AnalyticsSettlementTab({
   }
 
   async function refreshQrImage(tx: SuggestedTransferDTO, upiAddress: string) {
-    const recipientName = memberMap.get(tx.toMemberId)?.displayName ?? "TripMate";
-    const amountStr = minorToMajorString(tx.amountMinor, trip.baseCurrency);
-    const uri = `upi://pay?pa=${encodeURIComponent(upiAddress.trim())}&pn=${encodeURIComponent(recipientName)}&am=${amountStr}&cu=${trip.baseCurrency}&tn=${encodeURIComponent(`TripSplit: ${trip.name}`)}`;
+    const uri = buildUpiPayLink(tx.toMemberId, upiAddress, tx.amountMinor);
     try {
       const dataUrl = await QRCode.toDataURL(uri, {
         width: 240,
@@ -662,9 +667,7 @@ export function AnalyticsSettlementTab({
 
   const upiUri =
     qrTransfer && qrUpiId.trim()
-      ? `upi://pay?pa=${encodeURIComponent(qrUpiId.trim())}&pn=${encodeURIComponent(
-          memberMap.get(qrTransfer.toMemberId)?.displayName ?? "TripMate",
-        )}&am=${minorToMajorString(qrTransfer.amountMinor, trip.baseCurrency)}&cu=${trip.baseCurrency}&tn=${encodeURIComponent(`TripSplit: ${trip.name}`)}`
+      ? buildUpiPayLink(qrTransfer.toMemberId, qrUpiId, qrTransfer.amountMinor)
       : null;
 
   return (

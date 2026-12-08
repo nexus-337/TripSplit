@@ -25,13 +25,32 @@ export function isValidUuid(value: unknown): value is string {
 }
 
 /**
- * Upper bounds compatible with PostgreSQL 32-bit signed `integer` columns
- * (max 2,147,483,647) while comfortably supporting multi-million trips.
+ * Upper bounds compatible with PostgreSQL 64-bit signed `bigint` (mode: "number")
+ * while staying comfortably inside IEEE-754 MAX_SAFE_INTEGER.
  */
-export const MAX_MONEY_MINOR = 2_000_000_000;
+export const MAX_MONEY_MINOR = 900_000_000_000;
 export const MAX_FX_RATE_MICROS = 1_000_000_000;
 export const MAX_SPLIT_WEIGHT_OR_BPS = 10_000_000;
 export const MAX_VERSION = 2_000_000_000;
+
+export const UPI_ID_REGEX = /^[a-zA-Z0-9._-]{2,256}@[a-zA-Z0-9]{2,64}$/;
+
+const optionalUpiSchema = z
+  .string()
+  .trim()
+  .max(100)
+  .refine((val) => val === "" || UPI_ID_REGEX.test(val), {
+    message: "Invalid UPI ID format (expected e.g. name@okaxis)",
+  });
+
+const nullableUpiSchema = z
+  .string()
+  .trim()
+  .max(100)
+  .refine((val) => val === "" || UPI_ID_REGEX.test(val), {
+    message: "Invalid UPI ID format (expected e.g. name@okaxis)",
+  })
+  .nullable();
 
 const ianaTimezoneSchema = z
   .string()
@@ -83,7 +102,7 @@ export const createTripSchema = z
     initialTravelMode: z.enum(TRAVEL_MODES).default("TRAIN"),
     creatorName: z.string().trim().min(1, "Your name is required").max(60),
     creatorEmail: z.string().trim().email().optional().or(z.literal("")),
-    creatorUpiId: z.string().trim().max(100).optional().or(z.literal("")),
+    creatorUpiId: optionalUpiSchema.optional(),
   })
   .refine((data) => data.endDate >= data.startDate, {
     message: "End date must be on or after start date",
@@ -117,6 +136,10 @@ export const updateTripSchema = z
             .max(MAX_MONEY_MINOR, "Category budget exceeds maximum supported amount"),
         }),
       )
+      .refine(
+        (items) => new Set(items.map((b) => b.category)).size === items.length,
+        { message: "Duplicate category budgets are not allowed" },
+      )
       .optional(),
   })
   .refine(
@@ -133,7 +156,7 @@ export const joinTripSchema = z.object({
   inviteCode: z.string().trim().min(4).max(20),
   displayName: z.string().trim().min(1, "Display name is required").max(60),
   email: z.string().trim().email().optional().or(z.literal("")),
-  upiId: z.string().trim().max(100).optional().or(z.literal("")),
+  upiId: optionalUpiSchema.optional(),
 });
 
 export const demoSwitchSchema = z.object({
@@ -148,7 +171,7 @@ export const updateMemberSchema = z.object({
   leftAt: z.string().datetime().nullable().optional(),
   entryStopId: z.string().uuid().nullable().optional(),
   exitStopId: z.string().uuid().nullable().optional(),
-  upiId: z.string().trim().max(100).nullable().optional(),
+  upiId: nullableUpiSchema.optional(),
 });
 
 export const createStopSchema = z.object({

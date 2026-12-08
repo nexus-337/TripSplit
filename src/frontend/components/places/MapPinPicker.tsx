@@ -15,6 +15,8 @@ export default function MapPinPicker({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const markerRef = useRef<L.Marker | null>(null);
+  const onPickRef = useRef(onPick);
+  onPickRef.current = onPick;
 
   useEffect(() => {
     const el = containerRef.current;
@@ -36,7 +38,7 @@ export default function MapPinPicker({
     }).addTo(map);
 
     map.on("click", (evt: L.LeafletMouseEvent) => {
-      onPick({
+      onPickRef.current({
         lat: Number(evt.latlng.lat.toFixed(6)),
         lng: Number(evt.latlng.lng.toFixed(6)),
       });

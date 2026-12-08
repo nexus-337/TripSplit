@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { recoverSessionSchema } from "@/contracts/schemas";
 import {
-  createSignedToken,
+  createSessionToken,
   DEMO_ACTOR_COOKIE_NAME,
   SESSION_COOKIE_NAME,
 } from "@/server/auth/session";
@@ -31,7 +31,7 @@ export async function POST(request: Request) {
     res.cookies.delete(DEMO_ACTOR_COOKIE_NAME);
     return attachSessionCookie(res, {
       name: SESSION_COOKIE_NAME,
-      value: createSignedToken(recovered.sessionUserId),
+      value: createSessionToken(recovered.sessionUserId, recovered.tokenVersion),
     });
   } catch (err) {
     return handleApiError(err);

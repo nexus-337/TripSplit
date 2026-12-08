@@ -1,27 +1,32 @@
 import { NextResponse } from "next/server";
 import {
-  createSignedToken,
-  getSessionUserId,
+  createSessionToken,
   SESSION_COOKIE_NAME,
 } from "@/server/auth/session";
+import { enforceDistributedRateLimit, getClientIp } from "@/server/http/rateLimit";
 import {
   attachSessionCookie,
   ensureAuthContext,
   handleApiError,
+  readAuthContext,
 } from "@/server/http/routeHandler";
 import { getSessionInfo } from "@/server/services/accountService";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
-    const sessionUserId = await getSessionUserId();
-    const info = await getSessionInfo(sessionUserId);
-    const res = NextResponse.json(info);
-    if (sessionUserId) {
+    const auth = await readAuthContext(request);
+    const info = await getSessionInfo(auth.sessionUserId);
+    const res = NextResponse.json({
+      authenticated: info.authenticated,
+      secretCode: info.secretCode,
+      tripCount: info.tripCount,
+    });
+    if (auth.sessionUserId && info.tokenVersion != null) {
       return attachSessionCookie(res, {
         name: SESSION_COOKIE_NAME,
-        value: createSignedToken(sessionUserId),
+        value: createSessionToken(auth.sessionUserId, info.tokenVersion),
       });
     }
     return res;
@@ -32,14 +37,31 @@ export async function GET() {
 
 export async function POST(request: Request) {
   try {
+    await enforceDistributedRateLimit({
+      key: `auth-session:${getClientIp(request)}`,
+      limit: 20,
+      windowMs: 60_000,
+      message: "Too many session creation requests. Please wait a moment.",
+    });
+
     const { auth, cookieToSet } = await ensureAuthContext(request);
     const info = await getSessionInfo(auth.sessionUserId);
-    const res = NextResponse.json(info, { status: 201 });
+    const res = NextResponse.json(
+      {
+        authenticated: info.authenticated,
+        secretCode: info.secretCode,
+        tripCount: info.tripCount,
+      },
+      { status: 201 },
+    );
     return attachSessionCookie(
       res,
       cookieToSet ?? {
         name: SESSION_COOKIE_NAME,
-        value: createSignedToken(auth.sessionUserId!),
+        value: createSessionToken(
+          auth.sessionUserId!,
+          info.tokenVersion ?? auth.tokenVersion,
+        ),
       },
     );
   } catch (err) {

@@ -867,7 +867,7 @@ export async function updateTripSettings(
       tx,
       tripId,
       auth,
-      { forUpdate: true },
+      { requireActiveTrip: true, forUpdate: true },
     );
 
     if (!permissions.canEditTripSettings) {
@@ -973,7 +973,7 @@ export async function closeTrip(
       tx,
       tripId,
       auth,
-      { forUpdate: true },
+      { requireActiveTrip: true, forUpdate: true },
     );
     if (!permissions.canEditTripSettings) {
       throw new AppError(
@@ -1083,6 +1083,22 @@ export async function updateTripMember(
 
     if (!target) {
       throw new AppError(404, "MEMBER_NOT_FOUND", "Trip member not found");
+    }
+
+    const wantsParticipationOrRoleMutation =
+      input.role !== undefined ||
+      input.status !== undefined ||
+      input.joinedAt !== undefined ||
+      input.leftAt !== undefined ||
+      input.entryStopId !== undefined ||
+      input.exitStopId !== undefined;
+
+    if (trip.status !== "ACTIVE" && wantsParticipationOrRoleMutation) {
+      throw new AppError(
+        400,
+        "TRIP_CLOSED",
+        "This trip is closed. Reopen it as Admin before changing roles, participation status, or stop windows.",
+      );
     }
 
     const wantsSelfLeave = isSelf && input.status === "LEFT";

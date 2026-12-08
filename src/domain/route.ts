@@ -171,6 +171,10 @@ export function planStopInsertion(params: {
       const destIdx = normalized.findIndex((s) => s.stopRole === "DESTINATION");
       insertIndex = destIdx >= 1 ? destIdx : Math.max(1, normalized.length - 1);
     }
+  } else {
+    // On ONE_WAY, omitting insertAfterStopId inserts a stopover before DESTINATION
+    const destIdx = normalized.findIndex((s) => s.stopRole === "DESTINATION");
+    insertIndex = destIdx >= 1 ? destIdx : Math.max(1, normalized.length - 1);
   }
 
   const nextItems = [...normalized];
@@ -481,6 +485,26 @@ export function computeCurrentTripStage(params: {
         ? new Date(nextStop.arrivalAt).getTime()
         : null;
 
+      if (
+        i === 0 &&
+        arrMs == null &&
+        depMs != null &&
+        nowMs <= depMs &&
+        formatLocalDateInZone(now, trip.timezone) >= trip.startDate
+      ) {
+        const nextLeg = nextStop
+          ? legByPair.get(`${stop.id}->${nextStop.id}`)
+          : null;
+        return {
+          statusLabel: "At Stop",
+          headline: `Currently at ${stop.name}`,
+          subline: nextStop
+            ? `Departing next to ${nextStop.name}${nextLeg ? ` via ${nextLeg.travelMode.toLowerCase()}` : ""}`
+            : "Starting point",
+          tone: "emerald",
+        };
+      }
+
       if (arrMs != null && depMs != null && nowMs >= arrMs && nowMs <= depMs) {
         const nextLeg = nextStop
           ? legByPair.get(`${stop.id}->${nextStop.id}`)
@@ -491,6 +515,28 @@ export function computeCurrentTripStage(params: {
           subline: nextStop
             ? `Headed next to ${nextStop.name}${nextLeg ? ` via ${nextLeg.travelMode.toLowerCase()}` : ""}`
             : "Final stop on itinerary",
+          tone: "emerald",
+        };
+      }
+
+      if (
+        i < stops.length - 1 &&
+        arrMs != null &&
+        depMs == null &&
+        nowMs >= arrMs &&
+        (nextArrMs != null
+          ? nowMs < nextArrMs
+          : formatLocalDateInZone(now, trip.timezone) <= trip.endDate)
+      ) {
+        const nextLeg = nextStop
+          ? legByPair.get(`${stop.id}->${nextStop.id}`)
+          : null;
+        return {
+          statusLabel: "At Stop",
+          headline: `Currently at ${stop.name}`,
+          subline: nextStop
+            ? `Headed next to ${nextStop.name}${nextLeg ? ` via ${nextLeg.travelMode.toLowerCase()}` : ""}`
+            : "On itinerary",
           tone: "emerald",
         };
       }

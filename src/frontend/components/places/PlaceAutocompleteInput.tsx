@@ -138,7 +138,9 @@ export function PlaceAutocompleteInput({
               key={`${s.displayName}-${s.lat}-${s.lng}`}
               type="button"
               onClick={() => {
-                skipNextFetchRef.current = true;
+                if (s.shortName !== value) {
+                  skipNextFetchRef.current = true;
+                }
                 setOpenDropdown(false);
                 onSelectPlace(s);
               }}
